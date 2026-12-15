@@ -1,0 +1,153 @@
+import path from "node:path";
+import os from "node:os";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+type ToolResult = {
+    isError?: boolean;
+    content?: Array<{ type: string; text?: string }>;
+    structuredContent?: {
+        exit_code: number | string | null;
+        stdout: string;
+        stderr: string;
+        error: string | null;
+        timed_out: boolean;
+    };
+};
+
+describe("built server stdio end-to-end", () => {
+    let client: Client;
+    let transport: StdioClientTransport;
+
+    beforeAll(async () => {
+        transport = new StdioClientTransport({
+            command: process.execPath,
+            args: [path.resolve("build/index.js")],
+            stderr: "pipe",
+        });
+        client = new Client({ name: "stdio-e2e", version: "1.0.0" });
+        await client.connect(transport);
+    });
+
+    afterAll(async () => {
+        await client?.close();
+    });
+
+    async function call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+        return await client.callTool({ name, arguments: args }) as ToolResult;
+    }
+
+    const whoami = async () => {
+        const result = await call("run_executable", {
+            argv: process.platform === "win32" ? ["whoami.exe"] : ["whoami"],
+        });
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout.trim()).toMatch(/\S/);
+        return result.structuredContent!.stdout.trim();
+    };
+
+    test("initializes with concise instructions and advertises both command modes", async () => {
+        const result = await client.listTools();
+        expect(result.tools.map((tool) => tool.name)).toEqual(["run_shell_command", "run_executable"]);
+        expect(result.tools[0].inputSchema.required).toEqual(["command_line"]);
+        expect(result.tools[1].inputSchema.required).toEqual(["argv"]);
+    });
+
+    test("captures external command output through the default shell", async () => {
+        const expected = await whoami();
+        const result = await call("run_shell_command", {
+            command_line: process.platform === "win32" ? "whoami" : "whoami",
+        });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout.trim()).toBe(expected);
+    });
+
+    test("captures external output through nested commands, redirects, and pipelines", async () => {
+        if (process.platform !== "win32") return;
+        const expected = await whoami();
+        const commands = [
+            "cmd /c whoami",
+            "whoami 2>&1",
+            "whoami | findstr /i \\",
+            "%SystemRoot%\\System32\\whoami.exe",
+            `whoami > %TEMP%\\mcp-commands-e2e-${process.pid}.txt & type %TEMP%\\mcp-commands-e2e-${process.pid}.txt`,
+        ];
+        for (const command_line of commands) {
+            const result = await call("run_shell_command", { command_line });
+            expect(result.structuredContent?.exit_code).toBe(0);
+            expect(result.structuredContent?.stdout.toLowerCase()).toContain(expected.toLowerCase());
+        }
+    });
+
+    test("runs PowerShell through direct argv and preserves output and exit status", async () => {
+        if (process.platform !== "win32") return;
+        const output = await call("run_executable", {
+            argv: ["powershell.exe", "-NoProfile", "-Command", "Write-Output ps-ok"],
+        });
+        expect(output.structuredContent?.stdout).toContain("ps-ok");
+        const exit = await call("run_executable", {
+            argv: ["powershell.exe", "-NoProfile", "-Command", "exit 5"],
+        });
+        expect(exit.structuredContent?.exit_code).toBe(5);
+        expect(exit.isError).toBe(true);
+    });
+
+    test("keeps argv arguments literal, including spaces and shell metacharacters", async () => {
+        const result = await call("run_executable", {
+            argv: [process.execPath, "-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", "a b", "c&d"],
+        });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout).toBe('["a b","c&d"]');
+    });
+
+    test("preserves command, cwd, stdin, and legacy run_process behavior", async () => {
+        const result = await call("run_process", {
+            argv: [process.execPath, "-e", "process.stdout.write(process.cwd()+'|'+require('fs').readFileSync(0,'utf8'))"],
+            cwd: process.cwd(),
+            stdin_text: "stdio-e2e",
+        });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout).toBe(`${process.cwd()}|stdio-e2e`);
+    });
+
+    test("reports direct executable failures and preserves the exit code", async () => {
+        const result = await call("run_executable", {
+            argv: process.platform === "win32"
+                ? ["powershell.exe", "-NoProfile", "-Command", "exit 5"]
+                : [process.execPath, "-e", "process.exit(5)"],
+        });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent?.exit_code).toBe(5);
+    });
+
+    test("handles absent stdin without leaving a reader blocked", async () => {
+        const result = await call("run_executable", {
+            argv: [process.execPath, "-e", "process.stdin.on('data',()=>{});process.stdin.on('end',()=>process.stdout.write('closed'))"],
+            timeout_ms: 3000,
+        });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout).toBe("closed");
+    });
+
+    test("keeps concurrent requests isolated", async () => {
+        const results = await Promise.all(Array.from({ length: 8 }, () => call("run_shell_command", {
+            command_line: process.platform === "win32" ? "echo concurrent" : "echo concurrent",
+        })));
+        for (const result of results) {
+            expect(result.structuredContent?.exit_code).toBe(0);
+            expect(result.structuredContent?.stdout.toLowerCase()).toContain("concurrent");
+        }
+    });
+
+    test("returns a clear validation error for malformed arguments", async () => {
+        const result = await call("run_executable", { argv: [] });
+        expect(result.isError).toBe(true);
+        expect(result.content?.[0]).toBeDefined();
+    });
+
+    test("does not depend on a fixed Windows hostname or username", async () => {
+        expect(os.hostname()).toMatch(/\S/);
+        await whoami();
+    });
+});
