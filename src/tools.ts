@@ -13,7 +13,7 @@ const commonProperties = {
     cwd: {
         type: "string",
         minLength: 1,
-        description: "Optional working directory for the command.",
+        description: "Optional working directory; defaults to the MCP server process's current directory.",
     },
     stdin_text: {
         type: "string",
@@ -33,7 +33,7 @@ const commandTool = {
     description:
         `Run a command line through the default shell on this ${os.platform()} machine. ` +
         "Use this for shell syntax such as pipes, redirects, variables, and command chaining. " +
-        "The default is cmd.exe on Windows and /bin/sh on Unix-like systems. " +
+        "It normally uses cmd.exe on Windows and /bin/sh on Unix-like systems. " +
         "For a specific program with literal arguments, use run_executable. " +
         "Each output stream is capped at 1 MiB; the structured result reports truncation.",
     annotations: {

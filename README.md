@@ -5,7 +5,7 @@ Use the tool that matches how the command should run:
 - **`run_shell_command`** takes one `command_line` string and runs it through the OS default shell. Choose it for pipes, redirects, variables, or command chaining. The default is `cmd.exe` on Windows and `/bin/sh` on Unix-like systems.
 - **`run_executable`** takes an `argv` array and starts the program directly, without shell interpretation. `argv[0]` is the executable and each later item is one literal argument. Use it to select a specific shell, for example `{"argv":["pwsh","-NoProfile","-Command","Get-Location"]}`.
 
-Both tools accept optional `cwd`, `stdin_text`, and `timeout_ms` arguments. The timeout defaults to 30 seconds. Results include the exit code and any stdout or stderr. The server runs commands with the permissions and environment of the user who launched it.
+Both tools accept optional `cwd`, `stdin_text`, and `timeout_ms` arguments. If `cwd` is omitted, the command uses the MCP server process's current working directory. The timeout defaults to 30 seconds. Results include the exit code and any stdout or stderr. The server runs commands with the permissions and environment of the user who launched it.
 
 The older combined `run_process` name is still accepted for clients that already use it, but is no longer advertised. New clients should use one of the two focused tools above. The `command_tool_guide` prompt gives models a short tool-selection reminder.
 
