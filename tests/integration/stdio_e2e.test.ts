@@ -82,6 +82,53 @@ describe("built server stdio end-to-end", () => {
             expect(result.structuredContent?.exit_code).toBe(0);
             expect(result.structuredContent?.stdout.toLowerCase()).toContain(expected.toLowerCase());
         }
+        const redirectedPath = path.join(process.env.TEMP!, `mcp-commands-e2e-${process.pid}.txt`);
+        try {
+            expect(fs.statSync(redirectedPath).size).toBeGreaterThan(0);
+        } finally {
+            fs.rmSync(redirectedPath, { force: true });
+        }
+    });
+
+    test("captures representative Windows external utilities through both modes", async () => {
+        if (process.platform !== "win32") return;
+        const expectedUser = await whoami();
+        const direct = await call("run_executable", { argv: ["cmd.exe", "/c", "whoami"] });
+        expect(direct.structuredContent?.stdout.trim()).toBe(expectedUser);
+
+        const hostname = await call("run_shell_command", { command_line: "hostname" });
+        expect(hostname.structuredContent?.stdout.trim().toLowerCase()).toBe(os.hostname().toLowerCase());
+
+        const located = await call("run_shell_command", { command_line: "where whoami" });
+        expect(located.structuredContent?.stdout.trim().toLowerCase()).toMatch(/whoami\.exe$/);
+
+        const ping = await call("run_shell_command", { command_line: "ping -n 1 127.0.0.1" });
+        expect(ping.structuredContent?.exit_code).toBe(0);
+        expect(ping.structuredContent?.stdout.toLowerCase()).toContain("reply from 127.0.0.1");
+
+        const tasks = await call("run_shell_command", {
+            command_line: 'tasklist /fi "imagename eq node.exe"',
+        });
+        expect(tasks.structuredContent?.stdout.toLowerCase()).toContain("node.exe");
+    }, 20_000);
+
+    test("expands the server process environment in the Windows shell", async () => {
+        if (process.platform !== "win32") return;
+        const envResult = await call("run_executable", {
+            argv: [process.execPath, "-e", "process.stdout.write(JSON.stringify(process.env))"],
+        });
+        const childEnv = JSON.parse(envResult.structuredContent!.stdout) as Record<string, string>;
+        const names = ["COMPUTERNAME", "USERDOMAIN", "SystemRoot", "USERNAME"];
+        const present = names.filter((name) => childEnv[name]);
+        expect(present.length).toBeGreaterThan(0);
+        const result = await call("run_shell_command", {
+            command_line: `echo ${present.map((name) => `%${name}%`).join(" ")}`,
+        });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout).not.toMatch(/%[^%]+%/);
+        for (const name of present) {
+            expect(result.structuredContent?.stdout.toLowerCase()).toContain(childEnv[name]!.toLowerCase());
+        }
     });
 
     test("runs PowerShell through direct argv and preserves output and exit status", async () => {
