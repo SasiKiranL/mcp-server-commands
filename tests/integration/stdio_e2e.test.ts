@@ -86,6 +86,10 @@ describe("built server stdio end-to-end", () => {
             expect(result.structuredContent?.exit_code).toBe(0);
             expect(result.structuredContent?.stdout.toLowerCase()).toContain(expected.toLowerCase());
         }
+        const echoRedirect = await call("run_shell_command", {
+            command_line: `echo hi > %TEMP%\\mcp-commands-echo-${process.pid}.txt & type %TEMP%\\mcp-commands-echo-${process.pid}.txt`,
+        });
+        expect(echoRedirect.structuredContent?.stdout.toLowerCase()).toContain("hi");
         const redirectedPath = path.join(process.env.TEMP!, `mcp-commands-e2e-${process.pid}.txt`);
         try {
             expect(fs.statSync(redirectedPath).size).toBeGreaterThan(0);
@@ -126,15 +130,13 @@ describe("built server stdio end-to-end", () => {
             command_line: 'tasklist /fi "imagename eq node.exe"',
         });
         expect(tasks.structuredContent?.stdout.toLowerCase()).toContain("node.exe");
-
         const forF = await call("run_shell_command", {
             command_line: 'for /f "delims=" %i in (\'whoami\') do @echo %i',
         });
         expect(forF.structuredContent?.exit_code).toBe(0);
         expect(forF.structuredContent?.stdout.trim()).toBe(expectedUser);
-
-        const setUsername = await call("run_shell_command", { command_line: "set USERNAME" });
-        expect(setUsername.structuredContent?.stdout.toLowerCase()).toContain("username=");
+        expect((await call("run_shell_command", { command_line: "set USERNAME" })).structuredContent?.stdout.toLowerCase()).toContain("username=");
+        expect((await call("run_shell_command", { command_line: "ver" })).structuredContent?.stdout).toContain("Microsoft Windows");
 
         const spacedPath = await call("run_executable", {
             argv: ["cmd.exe", "/c", "dir", "C:\\Program Files"],
@@ -146,6 +148,13 @@ describe("built server stdio end-to-end", () => {
             argv: ["cmd.exe", "/c", "dir", `${process.env.TEMP}\\`],
         });
         expect(trailingSlashPath.structuredContent?.exit_code).toBe(0);
+        const echoArg = await call("run_executable", { argv: ["cmd.exe", "/c", "echo", "a b & c"] });
+        expect(echoArg.structuredContent?.exit_code).toBe(0);
+        expect(echoArg.structuredContent?.stdout).toContain("a b & c");
+        const nested = await call("run_executable", {
+            argv: [process.execPath, "-e", "const r=require('child_process').spawnSync('cmd.exe',['/c','whoami'],{encoding:'utf8'});process.stdout.write(r.stdout)"],
+        });
+        expect(nested.structuredContent?.stdout.trim()).toBe(expectedUser);
     }, 20_000);
 
     test("expands the server process environment in the Windows shell", async () => {
@@ -263,7 +272,7 @@ describe("built server stdio end-to-end", () => {
     }, 10_000);
 
     test("keeps concurrent requests isolated", async () => {
-        const results = await Promise.all(Array.from({ length: 8 }, () => call("run_shell_command", {
+        const results = await Promise.all(Array.from({ length: 20 }, () => call("run_shell_command", {
             command_line: process.platform === "win32" ? "echo concurrent" : "echo concurrent",
         })));
         for (const result of results) {
@@ -359,6 +368,10 @@ describe("built server stdio end-to-end", () => {
                 cwd: directory,
             });
             expect(result.structuredContent?.stdout).toBe(directory);
+            const defaultCwd = await call("run_executable", {
+                argv: [process.execPath, "-e", "process.stdout.write(process.cwd())"],
+            });
+            expect(defaultCwd.structuredContent?.stdout).toBe(process.cwd());
             const invalid = await call("run_executable", {
                 argv: [process.execPath, "-e", ""],
                 cwd: path.join(directory, "missing"),
