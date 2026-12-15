@@ -34,6 +34,7 @@ const commandTool = {
         `Run a command line through the default shell on this ${os.platform()} machine. ` +
         "Use this for shell syntax such as pipes, redirects, variables, and command chaining. " +
         "It normally uses cmd.exe on Windows and /bin/sh on Unix-like systems. " +
+        "Captured output is decoded as UTF-8; Windows commands using legacy code pages may need their own UTF-8 mode for non-ASCII text. " +
         "For a specific program with literal arguments, use run_executable. " +
         "Each output stream is capped at 1 MiB; the structured result reports truncation.",
     annotations: {

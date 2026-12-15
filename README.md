@@ -7,6 +7,8 @@ Use the tool that matches how the command should run:
 
 Both tools accept optional `cwd`, `stdin_text`, and `timeout_ms` arguments. If `cwd` is omitted, the command uses the MCP server process's current working directory. The timeout defaults to 30 seconds. Results include the exit code and any stdout or stderr. The server runs commands with the permissions and environment of the user who launched it.
 
+Captured stdout and stderr are decoded as UTF-8. On Windows, commands that emit text using a legacy code page may show replacement characters; use the command's UTF-8 output mode when available.
+
 The older combined `run_process` name is still accepted for clients that already use it, but is no longer advertised. New clients should use one of the two focused tools above. The `command_tool_guide` prompt gives models a short tool-selection reminder.
 
 ## Tools

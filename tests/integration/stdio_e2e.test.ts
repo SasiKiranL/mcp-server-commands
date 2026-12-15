@@ -293,7 +293,7 @@ describe("built server stdio end-to-end", () => {
     test("feeds shell sort and Windows findstr from supplied stdin", async () => {
         const sorted = await call("run_shell_command", {
             command_line: "sort",
-            stdin_text: "b\na",
+            stdin_text: "b\r\na",
         });
         expect(sorted.structuredContent?.exit_code).toBe(0);
         expect(sorted.structuredContent?.stdout.trim().split(/\r?\n/)).toEqual(["a", "b"]);
@@ -419,6 +419,9 @@ describe("built server stdio end-to-end", () => {
         expect(result.structuredContent?.stderr).toHaveLength(1_048_576);
         expect(result.structuredContent?.stdout_truncated).toBe(true);
         expect(result.structuredContent?.stderr_truncated).toBe(true);
+        const text = result.content?.find((item) => item.type === "text")?.text ?? "";
+        expect(text).toContain("STDOUT was truncated at the 1 MiB output limit.");
+        expect(text).toContain("STDERR was truncated at the 1 MiB output limit.");
     }, 15_000);
 
     test("applies cwd and reports an invalid cwd without hanging", async () => {
@@ -429,10 +432,21 @@ describe("built server stdio end-to-end", () => {
                 cwd: directory,
             });
             expect(result.structuredContent?.stdout).toBe(directory);
+            if (process.platform === "win32") {
+                const cmdCwd = await call("run_executable", {
+                    argv: ["cmd.exe", "/c", "cd"],
+                    cwd: directory,
+                });
+                expect(path.resolve(cmdCwd.structuredContent!.stdout.trim()).toLowerCase()).toBe(directory.toLowerCase());
+            }
             const defaultCwd = await call("run_executable", {
                 argv: [process.execPath, "-e", "process.stdout.write(process.cwd())"],
             });
             expect(defaultCwd.structuredContent?.stdout).toBe(process.cwd());
+            if (process.platform === "win32") {
+                const cmdDefaultCwd = await call("run_executable", { argv: ["cmd.exe", "/c", "cd"] });
+                expect(path.resolve(cmdDefaultCwd.structuredContent!.stdout.trim()).toLowerCase()).toBe(process.cwd().toLowerCase());
+            }
             const invalid = await call("run_executable", {
                 argv: [process.execPath, "-e", ""],
                 cwd: path.join(directory, "missing"),
@@ -480,7 +494,16 @@ describe("built server stdio end-to-end", () => {
         });
         expect(result.structuredContent?.exit_code).toBe(0);
         expect(typeof result.structuredContent?.stdout).toBe("string");
-        expect(result.structuredContent?.stdout.length).toBeGreaterThan(0);
+        expect(result.structuredContent?.stdout).toMatch(/\S/);
+        expect(result.structuredContent?.timed_out).toBe(false);
+    });
+
+    test("preserves UTF-8 Unicode written by a directly launched executable", async () => {
+        const result = await call("run_executable", {
+            argv: [process.execPath, "-e", "process.stdout.write('தமிழ் héllo')"],
+        });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout).toBe("தமிழ் héllo");
     });
 
     test("decodes a UTF-8 character split across child output chunks", async () => {
