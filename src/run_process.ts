@@ -145,8 +145,10 @@ export function runProcess(
         // remove timeout on spawn options (if set) so the built‑in spawn timeout does not interfere
         delete (options as any).timeout;
 
-        // Use a detached child so we can kill the entire process group.
-        options.detached = true;
+        // Detached process groups let us kill the whole tree on POSIX. On
+        // Windows, detaching cmd.exe can disconnect output from grandchildren
+        // started by the shell (for example `whoami`), so keep it attached.
+        options.detached = process.platform !== "win32";
 
         let settled = false;
         const settle = (result: SpawnResult, isError: boolean) => {
