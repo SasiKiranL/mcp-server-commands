@@ -207,6 +207,15 @@ describe("built server stdio end-to-end", () => {
         }
     }, 60_000);
 
+    test("captures whoami output for 100 sequential calls", async () => {
+        jest.setTimeout(60_000);
+        for (let i = 0; i < 100; i++) {
+            const result = await call("run_shell_command", { command_line: "whoami" });
+            expect(result.structuredContent?.exit_code).toBe(0);
+            expect(result.structuredContent?.stdout.trim()).toMatch(/\S/);
+        }
+    }, 60_000);
+
     test("times out a command and successfully handles the next request", async () => {
         const started = Date.now();
         const timeout = await call("run_executable", {
