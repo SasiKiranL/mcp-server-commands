@@ -18,8 +18,8 @@ export function resultFor(spawnResult: SpawnFailure | SpawnResult): CallToolResu
     if (result.signal) lines.push(`Signal: ${result.signal}`);
     if (result.timed_out) lines.push("The command was stopped after its timeout.");
     if (result.error) lines.push(`Error: ${result.error}`);
-    if (result.stdout) lines.push(`STDOUT:\n${result.stdout}`);
-    if (result.stderr) lines.push(`STDERR:\n${result.stderr}`);
+    lines.push(`STDOUT:\n${result.stdout}`);
+    lines.push(`STDERR:\n${result.stderr}`);
     if (result.stdout_truncated) lines.push("STDOUT was truncated at the 1 MiB output limit.");
     if (result.stderr_truncated) lines.push("STDERR was truncated at the 1 MiB output limit.");
 

@@ -27,6 +27,7 @@ describe("built server stdio end-to-end", () => {
         transport = new StdioClientTransport({
             command: process.execPath,
             args: [path.resolve("build/index.js")],
+            env: process.env as Record<string, string>,
             stderr: "pipe",
         });
         client = new Client({ name: "stdio-e2e", version: "1.0.0" });
@@ -101,6 +102,14 @@ describe("built server stdio end-to-end", () => {
 
         const exit = await call("run_shell_command", { command_line: "cmd /c exit 7" });
         expect(exit.isError).toBe(true);
+        const powershellWhoami = await call("run_executable", {
+            argv: ["powershell.exe", "-NoProfile", "-Command", "whoami"],
+        });
+        expect(powershellWhoami.structuredContent?.stdout.trim()).toMatch(/\\/);
+        const processCount = await call("run_executable", {
+            argv: ["powershell.exe", "-NoProfile", "-Command", "(Get-Process).Count"],
+        });
+        expect(Number(processCount.structuredContent?.stdout.trim())).toBeGreaterThan(0);
         expect(exit.structuredContent?.exit_code).toBe(7);
 
         const hostname = await call("run_shell_command", { command_line: "hostname" });
@@ -117,6 +126,15 @@ describe("built server stdio end-to-end", () => {
             command_line: 'tasklist /fi "imagename eq node.exe"',
         });
         expect(tasks.structuredContent?.stdout.toLowerCase()).toContain("node.exe");
+
+        const forF = await call("run_shell_command", {
+            command_line: 'for /f "delims=" %i in (\'whoami\') do @echo %i',
+        });
+        expect(forF.structuredContent?.exit_code).toBe(0);
+        expect(forF.structuredContent?.stdout.trim()).toBe(expectedUser);
+
+        const setUsername = await call("run_shell_command", { command_line: "set USERNAME" });
+        expect(setUsername.structuredContent?.stdout.toLowerCase()).toContain("username=");
 
         const spacedPath = await call("run_executable", {
             argv: ["cmd.exe", "/c", "dir", "C:\\Program Files"],
@@ -165,6 +183,10 @@ describe("built server stdio end-to-end", () => {
         });
         expect(stderr.structuredContent?.exit_code).toBe(3);
         expect(stderr.structuredContent?.stderr.toLowerCase()).toContain("boom");
+        const optionalPwsh = await call("run_executable", {
+            argv: ["pwsh", "-NoProfile", "-Command", "Write-Output ok"],
+        });
+        if (!optionalPwsh.isError) expect(optionalPwsh.structuredContent?.stdout).toContain("ok");
     });
 
     test("keeps argv arguments literal, including spaces and shell metacharacters", async () => {
@@ -260,6 +282,24 @@ describe("built server stdio end-to-end", () => {
             expect(result.structuredContent?.stdout.trim()).toBe("x");
         }
     }, 60_000);
+
+    test("keeps an explicit empty stdout block for commands that produce no output", async () => {
+        if (process.platform !== "win32") return;
+        const result = await call("run_shell_command", { command_line: "cmd /c type nul" });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout).toBe("");
+        const text = result.content?.find((item) => item.type === "text")?.text ?? "";
+        expect(text).toContain("STDOUT:\n");
+    });
+
+    test("preserves partial output when a command times out", async () => {
+        const result = await call("run_executable", {
+            argv: [process.execPath, "-e", "process.stdout.write('before-timeout');setInterval(()=>{},1000)"],
+            timeout_ms: 500,
+        });
+        expect(result.structuredContent?.timed_out).toBe(true);
+        expect(result.structuredContent?.stdout).toContain("before-timeout");
+    }, 5000);
 
     test("captures whoami output for 100 sequential calls", async () => {
         jest.setTimeout(60_000);
