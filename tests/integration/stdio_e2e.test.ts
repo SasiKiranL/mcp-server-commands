@@ -71,6 +71,12 @@ describe("built server stdio end-to-end", () => {
         expect(result.structuredContent?.stdout.trim()).toBe(expected);
     });
 
+    test("runs a basic shell command with its full text", async () => {
+        const result = await call("run_shell_command", { command_line: "echo hello world" });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout.trim()).toBe("hello world");
+    });
+
     test("covers platform identity and home environment through the shell", async () => {
         const identity = await call("run_shell_command", {
             command_line: process.platform === "win32" ? "hostname" : "uname",
@@ -119,6 +125,15 @@ describe("built server stdio end-to-end", () => {
         const expectedUser = await whoami();
         const direct = await call("run_executable", { argv: ["cmd.exe", "/c", "whoami"] });
         expect(direct.structuredContent?.stdout.trim()).toBe(expectedUser);
+
+        const directHostname = await call("run_executable", { argv: ["hostname.exe"] });
+        expect(directHostname.structuredContent?.stdout.trim().toLowerCase()).toBe(os.hostname().toLowerCase());
+        const directPing = await call("run_executable", { argv: ["ping.exe", "-n", "1", "127.0.0.1"] });
+        expect(directPing.structuredContent?.exit_code).toBe(0);
+        expect(directPing.structuredContent?.stdout.toLowerCase()).toContain("reply from 127.0.0.1");
+        const directTasklist = await call("run_executable", { argv: ["tasklist.exe"] });
+        expect(directTasklist.structuredContent?.exit_code).toBe(0);
+        expect(directTasklist.structuredContent?.stdout.trim()).toMatch(/\S/);
 
         const exit = await call("run_shell_command", { command_line: "cmd /c exit 7" });
         expect(exit.isError).toBe(true);
@@ -171,9 +186,11 @@ describe("built server stdio end-to-end", () => {
             argv: ["cmd.exe", "/c", "dir", `${process.env.TEMP}\\`],
         });
         expect(trailingSlashPath.structuredContent?.exit_code).toBe(0);
+        expect(trailingSlashPath.structuredContent?.stdout.toLowerCase()).toContain(process.env.TEMP!.toLowerCase());
         const echoArg = await call("run_executable", { argv: ["cmd.exe", "/c", "echo", "a b & c"] });
         expect(echoArg.structuredContent?.exit_code).toBe(0);
-        expect(echoArg.structuredContent?.stdout).toContain("a b & c");
+        // Node quotes this argument for cmd.exe; cmd's echo builtin preserves those quotes.
+        expect(echoArg.structuredContent?.stdout.trim()).toBe('"a b & c"');
         const nested = await call("run_executable", {
             argv: [process.execPath, "-e", "const r=require('child_process').spawnSync('cmd.exe',['/c','whoami'],{encoding:'utf8'});process.stdout.write(r.stdout)"],
         });
@@ -223,13 +240,19 @@ describe("built server stdio end-to-end", () => {
 
     test("keeps argv arguments literal, including spaces and shell metacharacters", async () => {
         const result = await call("run_executable", {
-            argv: [process.execPath, "-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", "a b", "c&d"],
+            argv: [process.execPath, "-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", "a b", 'c"d', "e&f"],
         });
         expect(result.structuredContent?.exit_code).toBe(0);
-        expect(result.structuredContent?.stdout).toBe('["a b","c&d"]');
+        expect(result.structuredContent?.stdout).toBe('["a b","c\\\"d","e&f"]');
     });
 
     test("preserves command, cwd, stdin, and legacy run_process behavior", async () => {
+        const legacyShell = await call("run_process", {
+            command_line: process.platform === "win32" ? "echo legacy-shell" : "echo legacy-shell",
+        });
+        expect(legacyShell.structuredContent?.exit_code).toBe(0);
+        expect(legacyShell.structuredContent?.stdout.trim()).toBe("legacy-shell");
+
         const result = await call("run_process", {
             argv: [process.execPath, "-e", "process.stdout.write(process.cwd()+'|'+require('fs').readFileSync(0,'utf8'))"],
             cwd: process.cwd(),
@@ -256,6 +279,15 @@ describe("built server stdio end-to-end", () => {
         });
         expect(result.structuredContent?.exit_code).toBe(0);
         expect(result.structuredContent?.stdout).toBe("closed");
+    });
+
+    test("passes supplied stdin to a directly launched executable", async () => {
+        const result = await call("run_executable", {
+            argv: [process.execPath, "-e", "process.stdout.write(require('fs').readFileSync(0,'utf8').toUpperCase())"],
+            stdin_text: "hello",
+        });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout).toBe("HELLO");
     });
 
     test("feeds shell sort and Windows findstr from supplied stdin", async () => {
@@ -295,12 +327,11 @@ describe("built server stdio end-to-end", () => {
     }, 10_000);
 
     test("keeps concurrent requests isolated", async () => {
-        const results = await Promise.all(Array.from({ length: 20 }, () => call("run_shell_command", {
-            command_line: process.platform === "win32" ? "echo concurrent" : "echo concurrent",
-        })));
+        const expected = await whoami();
+        const results = await Promise.all(Array.from({ length: 20 }, () => call("run_shell_command", { command_line: "whoami" })));
         for (const result of results) {
             expect(result.structuredContent?.exit_code).toBe(0);
-            expect(result.structuredContent?.stdout.toLowerCase()).toContain("concurrent");
+            expect(result.structuredContent?.stdout.trim()).toBe(expected);
         }
     });
 
@@ -339,6 +370,13 @@ describe("built server stdio end-to-end", () => {
             const result = await call("run_shell_command", { command_line: "whoami" });
             expect(result.structuredContent?.exit_code).toBe(0);
             expect(result.structuredContent?.stdout.trim()).toMatch(/\S/);
+        }
+    }, 60_000);
+
+    test("captures direct whoami output for 100 sequential calls", async () => {
+        jest.setTimeout(60_000);
+        for (let i = 0; i < 100; i++) {
+            await whoami();
         }
     }, 60_000);
 

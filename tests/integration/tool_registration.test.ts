@@ -22,6 +22,9 @@ describe("command tool definitions", () => {
         expect(result.tools[0].inputSchema.additionalProperties).toBe(false);
         expect(result.tools[1].inputSchema.additionalProperties).toBe(false);
         expect(result.tools[0].outputSchema.required).toContain("stdout_truncated");
+        expect(result.tools[0].description).toMatch(/shell syntax/i);
+        expect(result.tools[1].description).toMatch(/directly.*without a shell/i);
+        expect(result.tools[1].description).toMatch(/literal argument/i);
     });
 
     test("rejects arguments from the other execution mode", async () => {
