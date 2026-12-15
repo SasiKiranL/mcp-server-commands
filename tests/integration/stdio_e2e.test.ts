@@ -48,6 +48,9 @@ describe("built server stdio end-to-end", () => {
         expect(result.isError).toBeFalsy();
         expect(result.structuredContent?.exit_code).toBe(0);
         expect(result.structuredContent?.stdout.trim()).toMatch(/\S/);
+        if (process.platform === "win32") {
+            expect(result.structuredContent!.stdout).toContain("\\");
+        }
         return result.structuredContent!.stdout.trim();
     };
 
@@ -96,6 +99,10 @@ describe("built server stdio end-to-end", () => {
         const direct = await call("run_executable", { argv: ["cmd.exe", "/c", "whoami"] });
         expect(direct.structuredContent?.stdout.trim()).toBe(expectedUser);
 
+        const exit = await call("run_shell_command", { command_line: "cmd /c exit 7" });
+        expect(exit.isError).toBe(true);
+        expect(exit.structuredContent?.exit_code).toBe(7);
+
         const hostname = await call("run_shell_command", { command_line: "hostname" });
         expect(hostname.structuredContent?.stdout.trim().toLowerCase()).toBe(os.hostname().toLowerCase());
 
@@ -110,6 +117,17 @@ describe("built server stdio end-to-end", () => {
             command_line: 'tasklist /fi "imagename eq node.exe"',
         });
         expect(tasks.structuredContent?.stdout.toLowerCase()).toContain("node.exe");
+
+        const spacedPath = await call("run_executable", {
+            argv: ["cmd.exe", "/c", "dir", "C:\\Program Files"],
+        });
+        expect(spacedPath.structuredContent?.exit_code).toBe(0);
+        expect(spacedPath.structuredContent?.stdout).toMatch(/Program Files/i);
+
+        const trailingSlashPath = await call("run_executable", {
+            argv: ["cmd.exe", "/c", "dir", `${process.env.TEMP}\\`],
+        });
+        expect(trailingSlashPath.structuredContent?.exit_code).toBe(0);
     }, 20_000);
 
     test("expands the server process environment in the Windows shell", async () => {
