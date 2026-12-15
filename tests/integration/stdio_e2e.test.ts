@@ -436,6 +436,14 @@ describe("built server stdio end-to-end", () => {
         expect(result.structuredContent?.stdout.length).toBeGreaterThan(0);
     });
 
+    test("decodes a UTF-8 character split across child output chunks", async () => {
+        const result = await call("run_executable", {
+            argv: [process.execPath, "-e", "const b=Buffer.from('🙂');process.stdout.write(b.subarray(0,2));setTimeout(()=>process.stdout.write(b.subarray(2)),10)"],
+        });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout).toBe("🙂");
+    });
+
     test("does not depend on a fixed Windows hostname or username", async () => {
         expect(os.hostname()).toMatch(/\S/);
         await whoami();
