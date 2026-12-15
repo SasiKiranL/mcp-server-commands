@@ -186,6 +186,42 @@ describe("built server stdio end-to-end", () => {
         expect(result.structuredContent?.stdout).toBe("closed");
     });
 
+    test("feeds shell sort and Windows findstr from supplied stdin", async () => {
+        const sorted = await call("run_shell_command", {
+            command_line: "sort",
+            stdin_text: "b\na",
+        });
+        expect(sorted.structuredContent?.exit_code).toBe(0);
+        expect(sorted.structuredContent?.stdout.trim().split(/\r?\n/)).toEqual(["a", "b"]);
+
+        if (process.platform === "win32") {
+            const found = await call("run_executable", {
+                argv: ["findstr.exe", "/R", "/N", ".*"],
+                stdin_text: "a\r\nb\r\n",
+            });
+            expect(found.structuredContent?.exit_code).toBe(0);
+            expect(found.structuredContent?.stdout).toContain("a");
+            expect(found.structuredContent?.stdout).toContain("b");
+        }
+    });
+
+    test("returns Windows invalid-drive and missing-command failures as tool results", async () => {
+        if (process.platform !== "win32") return;
+        const invalidDrive = await call("run_shell_command", { command_line: "cd Z:\\nope" });
+        expect(invalidDrive.isError).toBe(true);
+        expect(invalidDrive.structuredContent?.exit_code).toBe(1);
+        expect(`${invalidDrive.structuredContent?.stdout}${invalidDrive.structuredContent?.stderr}`.toLowerCase()).toContain("cannot find the drive");
+
+        const missingExe = await call("run_executable", { argv: ["definitely-not-a-program"] });
+        expect(missingExe.isError).toBe(true);
+        expect(missingExe.structuredContent?.error).toMatch(/not found|enoent|cannot find/i);
+
+        const missingShellCommand = await call("run_shell_command", { command_line: "definitely-not-a-program" });
+        expect(missingShellCommand.isError).toBe(true);
+        expect(missingShellCommand.structuredContent?.exit_code).not.toBe(0);
+        expect(missingShellCommand.structuredContent?.stderr.toLowerCase()).toContain("not recognized");
+    }, 10_000);
+
     test("keeps concurrent requests isolated", async () => {
         const results = await Promise.all(Array.from({ length: 8 }, () => call("run_shell_command", {
             command_line: process.platform === "win32" ? "echo concurrent" : "echo concurrent",
