@@ -14,6 +14,8 @@ type ToolResult = {
         stderr: string;
         error: string | null;
         timed_out: boolean;
+        stdout_truncated: boolean;
+        stderr_truncated: boolean;
     };
 };
 
@@ -168,6 +170,31 @@ describe("built server stdio end-to-end", () => {
         });
         expect(next.structuredContent?.stdout.trim()).toBe("alive");
     }, 10_000);
+
+    test("times out a shell process tree on Windows", async () => {
+        if (process.platform !== "win32") return;
+        const timeout = await call("run_shell_command", {
+            command_line: "ping -n 30 127.0.0.1",
+            timeout_ms: 1000,
+        });
+        expect(timeout.structuredContent?.timed_out).toBe(true);
+        const processes = await call("run_executable", {
+            argv: ["tasklist.exe", "/fi", "imagename eq ping.exe", "/fo", "csv", "/nh"],
+        });
+        expect(processes.structuredContent?.stdout.toLowerCase()).not.toContain("ping.exe");
+    }, 10_000);
+
+    test("bounds simultaneous stdout and stderr and reports truncation", async () => {
+        const result = await call("run_executable", {
+            argv: [process.execPath, "-e", "for(let i=0;i<5000;i++){process.stdout.write('o'.repeat(1000));process.stderr.write('e'.repeat(1000))}"],
+            timeout_ms: 10_000,
+        });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(result.structuredContent?.stdout).toHaveLength(1_048_576);
+        expect(result.structuredContent?.stderr).toHaveLength(1_048_576);
+        expect(result.structuredContent?.stdout_truncated).toBe(true);
+        expect(result.structuredContent?.stderr_truncated).toBe(true);
+    }, 15_000);
 
     test("applies cwd and reports an invalid cwd without hanging", async () => {
         const directory = fs.mkdtempSync(path.join(tmpdir(), "mcp-commands-cwd-"));
