@@ -4,6 +4,31 @@ import { exec, spawn } from 'child_process';
 import { once } from 'events';
 import { promisify } from "util";
 
+const windowsTest = process.platform === "win32" ? test : test.skip;
+
+describe("Windows child process output capture", () => {
+    windowsTest("captures output from external commands launched by the default shell", async () => {
+        const result = await runProcess({ command_line: "whoami" });
+
+        expect(result.isError).toBeUndefined();
+        expect(result.content).toEqual(expect.arrayContaining([
+            expect.objectContaining({ name: "EXIT_CODE", text: "0" }),
+            expect.objectContaining({ name: "STDOUT", text: expect.stringMatching(/\S/) }),
+        ]));
+    });
+
+    windowsTest("preserves exit codes from directly spawned PowerShell", async () => {
+        const result = await runProcess({
+            argv: ["powershell.exe", "-NoProfile", "-Command", "exit 5"],
+        });
+
+        expect(result.isError).toBe(true);
+        expect(result.content).toEqual(expect.arrayContaining([
+            expect.objectContaining({ name: "EXIT_CODE", text: "5" }),
+        ]));
+    });
+});
+
 // NOTES:
 // ? use JSONRPCError if it's not a command's failure?
 //   tool failures should be isError as below
