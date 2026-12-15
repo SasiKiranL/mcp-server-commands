@@ -94,6 +94,15 @@ describe("runProcess - validating argument parsing/validation and basic success/
         });
     });
 
+    test("does not crash when a child exits before consuming stdin", async () => {
+        const result = await runProcess({
+            argv: [process.execPath, "-e", "process.exit(0)"],
+            stdin_text: "x".repeat(8 * 1024 * 1024),
+        });
+
+        expect(result.structuredContent).toMatchObject({ exit_code: 0, error: null });
+    });
+
     test("should change working directory based on workdir arg", async () => {
         const pwdCommand = isWindows ? "cd" : "pwd";
         const rootDirectory = isWindows ? `${process.env.SystemDrive ?? "C:"}\\` : "/";

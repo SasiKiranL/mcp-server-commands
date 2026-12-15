@@ -219,6 +219,14 @@ export function runProcess(
         };
 
         if (child.stdin && args.stdin_text !== undefined) {
+            // A process may exit before consuming its input. Handle the resulting
+            // EPIPE so a broken stdin pipe cannot become an uncaught error in
+            // the MCP server process.
+            child.stdin.on("error", (err: NodeJS.ErrnoException) => {
+                if (err.code !== "EPIPE") {
+                    logWithElapsedTime("STDIN_ERROR", err);
+                }
+            });
             child.stdin.write(args.stdin_text);
             child.stdin.end();
         }
