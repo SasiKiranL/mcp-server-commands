@@ -101,15 +101,18 @@ export class RunProcessArgsHelper {
         if (hasCommandLine && hasArgv) return "Cannot pass both 'command_line' and 'argv'. Use one or the other.";
         if (hasCommandLine && typeof this.raw.command_line !== "string") return "'command_line' must be a string.";
         if (hasCommandLine && (this.raw.command_line as string).length === 0) return "'command_line' must not be empty.";
+        if (hasCommandLine && (this.raw.command_line as string).includes("\0")) return "'command_line' must not contain NUL characters.";
         if (hasArgv && !Array.isArray(this.raw.argv)) return "'argv' must be an array of strings.";
         if (hasArgv && !(this.raw.argv as unknown[]).every((item) => typeof item === "string")) {
             return "Every item in 'argv' must be a string.";
         }
+        if (hasArgv && (this.raw.argv as string[]).some((item) => item.includes("\0"))) return "'argv' items must not contain NUL characters.";
         if (hasArgv && (this.raw.argv as unknown[]).length === 0) return "'argv' must contain an executable at index 0.";
         if (hasArgv && (this.raw.argv as string[])[0].length === 0) return "'argv[0]' must name an executable.";
         if (!hasCommandLine && !hasArgv) return "Provide exactly one of 'command_line' or 'argv'.";
         if (this.raw.cwd !== undefined && typeof this.raw.cwd !== "string") return "'cwd' must be a string.";
         if (typeof this.raw.cwd === "string" && this.raw.cwd.length === 0) return "'cwd' must not be empty.";
+        if (typeof this.raw.cwd === "string" && this.raw.cwd.includes("\0")) return "'cwd' must not contain NUL characters.";
         if (this.raw.stdin_text !== undefined && typeof this.raw.stdin_text !== "string") return "'stdin_text' must be a string.";
         if (this.raw.timeout_ms !== undefined && (
             typeof this.raw.timeout_ms !== "number" ||
@@ -188,14 +191,27 @@ export function runProcess(
 
         let settled = false;
         let timedOut = false;
-        const settle = (result: SpawnResult) => {
+        let timer: NodeJS.Timeout | null = null;
+        const settle = (result: SpawnFailure | SpawnResult) => {
             if (settled) return;
             settled = true;
             if (timer) clearTimeout(timer);
             resolve(resultFor(result));
         };
 
-        const child = spawn(spawnCommand, spawnArgs, options);
+        let child: ReturnType<typeof spawn>;
+        try {
+            child = spawn(spawnCommand, spawnArgs, options);
+        } catch (error) {
+            const spawnError = error as NodeJS.ErrnoException;
+            settle({
+                stdout: "",
+                stderr: "",
+                code: spawnError.code,
+                message: spawnError.message,
+            });
+            return;
+        }
         logWithElapsedTime(`START SPAWN child.pid: ${child.pid}`);
         child_pid = child.pid;
 
@@ -265,8 +281,6 @@ export function runProcess(
         });
 
         // Timeout handling – kill the whole process group after the supplied timeout.
-        let timer: NodeJS.Timeout | null = null;
-
         timer = setTimeout(() => {
             timedOut = true;
             if (process.platform !== "win32") {

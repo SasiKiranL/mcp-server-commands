@@ -425,6 +425,15 @@ describe("built server stdio end-to-end", () => {
         expect(mixed.isError).toBe(true);
         const missing = await call("run_shell_command", {});
         expect(missing.isError).toBe(true);
+        const nulCommand = await call("run_shell_command", { command_line: "echo\0broken" });
+        expect(nulCommand.isError).toBe(true);
+        expect(nulCommand.content?.[0]?.text).toMatch(/NUL/i);
+        const nulArg = await call("run_executable", { argv: [process.execPath, "bad\0arg"] });
+        expect(nulArg.isError).toBe(true);
+        expect(nulArg.content?.[0]?.text).toMatch(/NUL/i);
+        const nulCwd = await call("run_executable", { argv: [process.execPath], cwd: "bad\0cwd" });
+        expect(nulCwd.isError).toBe(true);
+        expect(nulCwd.content?.[0]?.text).toMatch(/NUL/i);
     });
 
     test("keeps Unicode command output as text without crashing", async () => {
