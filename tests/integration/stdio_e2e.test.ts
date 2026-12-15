@@ -1,5 +1,7 @@
 import path from "node:path";
 import os from "node:os";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -138,6 +140,61 @@ describe("built server stdio end-to-end", () => {
             expect(result.structuredContent?.exit_code).toBe(0);
             expect(result.structuredContent?.stdout.toLowerCase()).toContain("concurrent");
         }
+    });
+
+    test("returns output for 100 sequential fast shell calls", async () => {
+        jest.setTimeout(60_000);
+        for (let i = 0; i < 100; i++) {
+            const result = await call("run_shell_command", {
+                command_line: process.platform === "win32" ? "echo x" : "echo x",
+            });
+            expect(result.structuredContent?.exit_code).toBe(0);
+            expect(result.structuredContent?.stdout.trim()).toBe("x");
+        }
+    }, 60_000);
+
+    test("times out a command and successfully handles the next request", async () => {
+        const started = Date.now();
+        const timeout = await call("run_executable", {
+            argv: process.platform === "win32"
+                ? ["ping.exe", "-n", "30", "127.0.0.1"]
+                : ["sh", "-c", "sleep 30"],
+            timeout_ms: 1000,
+        });
+        expect(timeout.structuredContent?.timed_out).toBe(true);
+        expect(Date.now() - started).toBeLessThan(5000);
+        const next = await call("run_shell_command", {
+            command_line: process.platform === "win32" ? "echo alive" : "echo alive",
+        });
+        expect(next.structuredContent?.stdout.trim()).toBe("alive");
+    }, 10_000);
+
+    test("applies cwd and reports an invalid cwd without hanging", async () => {
+        const directory = fs.mkdtempSync(path.join(tmpdir(), "mcp-commands-cwd-"));
+        try {
+            const result = await call("run_executable", {
+                argv: [process.execPath, "-e", "process.stdout.write(process.cwd())"],
+                cwd: directory,
+            });
+            expect(result.structuredContent?.stdout).toBe(directory);
+            const invalid = await call("run_executable", {
+                argv: [process.execPath, "-e", ""],
+                cwd: path.join(directory, "missing"),
+            });
+            expect(invalid.isError).toBe(true);
+            expect(invalid.structuredContent?.error).toMatch(/ENOENT|not found|no such/i);
+        } finally {
+            fs.rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
+    test("does not leak request output across concurrent calls", async () => {
+        const results = await Promise.all(Array.from({ length: 20 }, (_, i) => call("run_executable", {
+            argv: [process.execPath, "-e", "process.stdout.write(process.argv[1])", `request-${i}`],
+        })));
+        expect(results.map((result) => result.structuredContent?.stdout)).toEqual(
+            Array.from({ length: 20 }, (_, i) => `request-${i}`),
+        );
     });
 
     test("returns a clear validation error for malformed arguments", async () => {
