@@ -28,15 +28,9 @@ describe("validate common commands work", () => {
 
             const result = await request;
             // console.log(result);
-            expect(result.content).toEqual(
-                expect.arrayContaining([
-                    {
-                        name: "STDERR",
-                        type: "text",
-                        text: expect.not.stringContaining("concluded that is_stdin_readable=true")
-                    }
-                ])
-            );
+            expect(result.structuredContent).toMatchObject({
+                stderr: expect.not.stringContaining("concluded that is_stdin_readable=true"),
+            });
 
         });
         test("ripgrep can search over STDIN when STDIN is provided", async () => {
@@ -46,13 +40,7 @@ describe("validate common commands work", () => {
                 timeout_ms: 5000,
             });
             // console.log(result);
-            expect(result.content).toEqual(
-                expect.arrayContaining([{
-                    name: "STDOUT",
-                    type: "text",
-                    text: "bar\n",
-                }])
-            );
+            expect(result.structuredContent).toMatchObject({ stdout: "bar\n" });
 
         });
     });

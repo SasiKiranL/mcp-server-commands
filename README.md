@@ -1,33 +1,18 @@
-## `runProcess` tool
+## Command tools
 
-The `runProcess` tool runs processes on the host machine. There are two mutually exclusive ways to invoke it:
+Use the tool that matches how the command should run:
 
-1. **`command_line`** (string) — Executed via the system's default shell (just like typing into `bash`/`fish`/`pwsh`/etc). Shell features like pipes, redirects, and variable expansion all work.
-2. **`argv`** (string array) — Direct executable invocation. `argv[0]` is the executable, the rest are arguments. No shell interpretation.
+- **`run_shell_command`** takes one `command_line` string and runs it through the OS default shell. Choose it for pipes, redirects, variables, or command chaining. The default is `cmd.exe` on Windows and `/bin/sh` on Unix-like systems.
+- **`run_executable`** takes an `argv` array and starts the program directly, without shell interpretation. `argv[0]` is the executable and each later item is one literal argument. Use it to select a specific shell, for example `{"argv":["pwsh","-NoProfile","-Command","Get-Location"]}`.
 
-You cannot pass both. The tool infers whether to use a shell from which parameter you provide.
+Both tools accept optional `cwd`, `stdin_text`, and `timeout_ms` arguments. The timeout defaults to 30 seconds. Results include the exit code and any stdout or stderr. The server runs commands with the permissions and environment of the user who launched it.
 
-To choose a shell explicitly, use executable mode and pass the shell and its
-arguments. For example, PowerShell can be invoked with `argv: ["pwsh",
-"-NoProfile", "-Command", "Get-Location"]`; use `powershell` instead of
-`pwsh` when that is the executable installed on your system.
-
-If you want your model to use specific shell(s) on a system, I would list them in your system prompt. Or, maybe in your tool instructions, though models tend to pay better attention to examples in a system prompt.
-
-Let me know if you encounter problems!
+The older combined `run_process` name is still accepted for clients that already use it, but is no longer advertised. New clients should use one of the two focused tools above. The `command_tool_guide` prompt gives models a short tool-selection reminder.
 
 ## Tools
 [![Trust Score](https://archestra.ai/mcp-catalog/api/badge/quality/g0t4/mcp-server-commands)](https://archestra.ai/mcp-catalog/g0t4__mcp-server-commands)
 
-Tools are for LLMs to request. Claude Sonnet 3.5 intelligently uses `run_process`. And, initial testing shows promising results with [Groq Desktop with MCP](https://github.com/groq/groq-desktop-beta) and `llama4` models.
-
-Currently, just one command to rule them all!
-
-- `run_process` - run a command, i.e. `hostname` or `ls -al` or `echo "hello world"` etc
-  - Returns `STDOUT` and `STDERR` as text
-  - Optional `stdin` parameter means your LLM can
-    - pass scripts over `STDIN` to commands like `fish`, `bash`, `zsh`, `python`
-    - create files with `cat >> foo/bar.txt` from the text in `stdin`
+These tools let an MCP client run commands on the local machine. Use the client’s approval controls and review destructive commands before allowing them.
 
 > [!WARNING]
 > Be careful what you ask this server to run!
@@ -43,7 +28,7 @@ Currently, just one command to rule them all!
 
 Prompts are for users to include in chat history, i.e. via `Zed`'s slash commands (in its AI Chat panel)
 
-- `run_process` - generate a prompt message with the command output
+- `command_tool_guide` - explain when to use each command tool
 
 * FYI this was mostly a learning exercise... I see this as a user requested tool call. That's a fancy way to say, it's a template for running a command and passing the outputs to the model!
 
@@ -114,9 +99,7 @@ Replace `/path/to/mcp-server-commands` with the actual path to your checkout.
 
 ## Local Models
 
-- Most models are trained such that they don't think they can run commands for you.
-  - Sometimes, they use tools w/o hesitation... other times, I have to coax them.
-  - Use a system prompt or prompt template to instruct that they should follow user requests. Including to use `run_processs` without double checking.
+- Some local models may need a system prompt that tells them to use the appropriate command tool when the user asks them to run a command.
 - Ollama is a great way to run a model locally (w/ Open-WebUI)
 
 ```sh

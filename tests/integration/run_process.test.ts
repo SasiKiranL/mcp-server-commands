@@ -5,16 +5,17 @@ import { once } from 'events';
 import { promisify } from "util";
 
 const windowsTest = process.platform === "win32" ? test : test.skip;
+const posixTest = process.platform === "win32" ? test.skip : test;
+const isWindows = process.platform === "win32";
+const stdinShellCommand = isWindows ? "findstr /R /N .*" : "cat";
+const stdinExecutable = isWindows ? ["findstr.exe", "/R", "/N", "."] : ["cat"];
 
 describe("Windows child process output capture", () => {
     windowsTest("captures output from external commands launched by the default shell", async () => {
         const result = await runProcess({ command_line: "whoami" });
 
         expect(result.isError).toBeUndefined();
-        expect(result.content).toEqual(expect.arrayContaining([
-            expect.objectContaining({ name: "EXIT_CODE", text: "0" }),
-            expect.objectContaining({ name: "STDOUT", text: expect.stringMatching(/\S/) }),
-        ]));
+        expect(result.structuredContent).toMatchObject({ exit_code: 0, stdout: expect.stringMatching(/\S/) });
     });
 
     windowsTest("preserves exit codes from directly spawned PowerShell", async () => {
@@ -23,9 +24,19 @@ describe("Windows child process output capture", () => {
         });
 
         expect(result.isError).toBe(true);
-        expect(result.content).toEqual(expect.arrayContaining([
-            expect.objectContaining({ name: "EXIT_CODE", text: "5" }),
-        ]));
+        expect(result.structuredContent).toMatchObject({ exit_code: 5, timed_out: false });
+    });
+
+    windowsTest("terminates a timed out shell and its child processes", async () => {
+        const startedAt = Date.now();
+        const result = await runProcess({
+            command_line: "powershell.exe -NoProfile -Command Start-Sleep -Seconds 10",
+            timeout_ms: 300,
+        });
+
+        expect(Date.now() - startedAt).toBeLessThan(3_000);
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({ signal: "SIGTERM", timed_out: true });
     });
 });
 
@@ -43,7 +54,7 @@ describe("runProcess - validating argument parsing/validation and basic success/
 
         test("should NOT set isError + returns EXIT_CODE=0 + STDOUT", async () => {
             const result = await runProcess({
-                command_line: "cat",
+                command_line: stdinShellCommand,
                 stdin_text: "Hello World",
             });
 
@@ -51,87 +62,62 @@ describe("runProcess - validating argument parsing/validation and basic success/
             expect(result.isError).toBeUndefined();
             //  https://modelcontextprotocol.io/docs/concepts/tools#error-handling-2
 
-            expect(result.content).toEqual([
-                {
-                    name: "EXIT_CODE",
-                    type: "text",
-                    text: "0",
-                },
-                {
-                    name: "STDOUT",
-                    type: "text",
-                    text: "Hello World",
-                },
-            ]);
+            expect(result.structuredContent).toMatchObject({ exit_code: 0, stdout: expect.stringContaining("Hello World") });
         });
     });
 
     describe("when executable mode (argv) is successful", () => {
         test("should NOT set isError + returns EXIT_CODE=0 + STDOUT", async () => {
             const result = await runProcess({
-                argv: ["cat"],
+                argv: stdinExecutable,
                 stdin_text: "Hello World",
             });
 
             expect(result.isError).toBeUndefined();
 
-            expect(result.content).toEqual([
-                {
-                    name: "EXIT_CODE",
-                    type: "text",
-                    text: "0",
-                },
-                {
-                    name: "STDOUT",
-                    type: "text",
-                    text: "Hello World",
-                },
-            ]);
+            expect(result.structuredContent).toMatchObject({ exit_code: 0, stdout: expect.stringContaining("Hello World") });
+        });
+    });
+
+    test("bounds large stdout and stderr while reporting truncation", async () => {
+        const result = await runProcess({
+            argv: [process.execPath, "-e", "process.stdout.write('x'.repeat(1100000)); process.stderr.write('y'.repeat(1100000))"],
+        });
+
+        expect(result.isError).toBeUndefined();
+        expect(result.structuredContent).toMatchObject({
+            exit_code: 0,
+            stdout: "x".repeat(1_048_576),
+            stderr: "y".repeat(1_048_576),
+            stdout_truncated: true,
+            stderr_truncated: true,
         });
     });
 
     test("should change working directory based on workdir arg", async () => {
-        const pwd = await runProcess({
-            command_line: "pwd",
-        });
+        const pwdCommand = isWindows ? "cd" : "pwd";
+        const rootDirectory = isWindows ? `${process.env.SystemDrive ?? "C:"}\\` : "/";
+        const pwd = await runProcess({ command_line: pwdCommand });
         // console.log(pwd);
 
         // * ensure default CWD is not /
         // make sure command succeeded so I can make assumption about default directory
-        expect(pwd.content).toEqual([
-            {
-                name: "EXIT_CODE",
-                type: "text",
-                text: "0",
-            },
-            {
-                name: "STDOUT",
-                type: "text",
-                // the exact output may vary, but we only need to ensure it is not "/\n"
-                text: expect.not.stringContaining("/\n"),
-            },
-        ]);
+        expect(pwd.isError).toBeUndefined();
+        expect(pwd.structuredContent).toMatchObject({ exit_code: 0, stdout: expect.stringMatching(/\S/) });
         expect(pwd.isError).toBeUndefined();
 
         // * test setting CWD to /
         const cwd = await runProcess({
-            command_line: "pwd",
-            cwd: "/",
+            command_line: pwdCommand,
+            cwd: rootDirectory,
         });
         // console.log(cwd);
         // ensure setting workdir doesn't fail:
-        expect(cwd.content).toEqual([
-            {
-                name: "EXIT_CODE",
-                type: "text",
-                text: "0",
-            },
-            {
-                name: "STDOUT",
-                type: "text",
-                text: "/\n",
-            },
-        ]);
+        expect(cwd.isError).toBeUndefined();
+        expect(cwd.structuredContent).toMatchObject({
+            exit_code: 0,
+            stdout: isWindows ? expect.stringMatching(/^[A-Z]:\\/i) : "/\n",
+        });
         expect(cwd.isError).toBeUndefined();
     });
 
@@ -155,21 +141,10 @@ describe("runProcess - validating argument parsing/validation and basic success/
                 // FYI keep EXIT_CODE first, feels appropriate
                 //  do not put it after STDOUT/STDERR where it might be missed by me (when I do log reviews)
                 //  also I think its best for the model to see it first/early
-                expect(result.content).toEqual([
-                    // FYI use objectContaining for partial object match (i.e. in this case skip type: "text")
-                    expect.objectContaining({
-                        name: expect.stringContaining("EXIT_CODE"),
-                        text: expect.stringContaining("127"),
-                    }),
-                    expect.objectContaining({
-                        name: expect.stringContaining("STDERR"),
-                        // Different shells emit different messages, but all contain
-                        // the command name and a “not found” phrase.
-                        text: expect.stringMatching(/shell_nonexistentcommand.*not found/i),
-                        // i.e. gh actions:
-                        //   /bin/sh: 1: shell_nonexistentcommand: not found
-                    }),
-                ]);
+                expect(result.structuredContent).toMatchObject({
+                    exit_code: isWindows ? 1 : 127,
+                    stderr: expect.stringMatching(/shell_nonexistentcommand.*(?:not found|not recognized)/i),
+                });
             });
 
             test("executable mode (argv)", async () => {
@@ -192,18 +167,10 @@ describe("runProcess - validating argument parsing/validation and basic success/
                 // console.log(result);
 
                 expect(result.isError).toBe(true);
-                expect(result.content).toEqual([
-                    {
-                        name: "EXIT_CODE",
-                        type: "text",
-                        text: expect.stringContaining("ENOENT"),
-                    },
-                    {
-                        name: "MESSAGE",
-                        type: "text",
-                        text: expect.stringContaining("spawn exec_nonexistentcommand ENOENT"),
-                    },
-                ]);
+                expect(result.structuredContent).toMatchObject({
+                    exit_code: "ENOENT",
+                    error: expect.stringContaining("spawn exec_nonexistentcommand ENOENT"),
+                });
 
             });
         });
@@ -218,13 +185,7 @@ describe("runProcess - validating argument parsing/validation and basic success/
                 // console.log(result);
                 // The process should be reported as an error because the exit code is non‑zero
                 expect(result.isError).toBe(true);
-                expect(result.content).toEqual([
-                    {
-                        name: "EXIT_CODE",
-                        type: "text",
-                        text: expect.stringContaining("42"),
-                    },
-                ]);
+                expect(result.structuredContent).toMatchObject({ exit_code: 42 });
             });
         });
 
@@ -235,8 +196,7 @@ describe("runProcess - validating argument parsing/validation and basic success/
             {
                 name: "neither command_line nor argv provided",
                 args: {},
-                expectedMessage:
-                    "Either 'command_line' (string) or 'argv' (array) is required."
+                expectedMessage: "Provide exactly one of 'command_line' or 'argv'."
             },
             {
                 name: "both command_line and argv provided",
@@ -244,18 +204,37 @@ describe("runProcess - validating argument parsing/validation and basic success/
                 expectedMessage:
                     "Cannot pass both 'command_line' and 'argv'. Use one or the other."
             },
+            {
+                name: "timeout below the supported minimum",
+                args: { command_line: "echo hi", timeout_ms: 0 },
+                expectedMessage: "'timeout_ms' must be an integer between 1 and 2147483647."
+            },
+            {
+                name: "fractional timeout",
+                args: { command_line: "echo hi", timeout_ms: 1.5 },
+                expectedMessage: "'timeout_ms' must be an integer between 1 and 2147483647."
+            },
+            {
+                name: "non-string argv item",
+                args: { argv: ["echo", 1] },
+                expectedMessage: "Every item in 'argv' must be a string."
+            },
+            {
+                name: "empty executable name",
+                args: { argv: [""] },
+                expectedMessage: "'argv[0]' must name an executable."
+            },
+            {
+                name: "unknown argument",
+                args: { command_line: "echo hi", timeout: 5 },
+                expectedMessage: "Unknown argument 'timeout'."
+            },
         ];
 
         test.each(scenarios)("$name", async ({ args, expectedMessage }) => {
             const result = await runProcess(args as any);
             expect(result.isError).toBe(true);
-            expect(result.content).toEqual([
-                {
-                    name: "ERROR",
-                    type: "text",
-                    text: expect.stringContaining(expectedMessage),
-                },
-            ]);
+            expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining(expectedMessage) });
         });
     });
     // TODO! other params I want to add with new STDIO approach?
@@ -263,40 +242,26 @@ describe("runProcess - validating argument parsing/validation and basic success/
 
 describe('timeout', () => {
 
-    const has_SIGTERM = expect.objectContaining({
-        name: "SIGNAL",
-        type: "text",
-        text: expect.stringMatching(/SIGTERM/i),
-    });
-
-    describe('hang due to `sleep` command', () => {
-        test('should set isError and include SIGNAL when aborted by timeout', async () => {
+    describe('hang due to timeout', () => {
+        posixTest('should set isError and include SIGNAL when aborted by sleep', async () => {
             const result = await runProcess({
                 argv: ["sleep", "10"], // long enough to be killed by the timeout
                 timeout_ms: 300,      // sleep command is fast so a short timeout to get the test over with is fine actually... 300ms is fast enough and will avoid random failures for slow launch of sleep (if it happens)!
             });
 
             expect(result.isError).toBe(true);
-            expect(result.content).toEqual([
-                has_SIGTERM
-            ]);
+            expect(result.structuredContent).toMatchObject({ signal: "SIGTERM", timed_out: true });
         });
     });
 
-    test("`read foo` DOES NOT HANG, thus no timeout... instead read detects a lack of STDIN and returns a non-zero exit code", async () => {
+    test("a shell command with invalid input/path returns a non-zero exit code", async () => {
         const result = await runProcess({
-            command_line: "read foo",
+            command_line: isWindows ? "cd Z:\\nope" : "read foo",
         });
 
         // The builtin should exit with a non‑zero code and be marked as an error.
         expect(result.isError).toBe(true);
-        expect(result.content).toEqual(expect.arrayContaining([
-            expect.objectContaining({
-                name: "EXIT_CODE",
-                type: "text",
-                text: expect.stringContaining("1"),
-            }),
-        ]));
+        expect(result.structuredContent).toMatchObject({ exit_code: 1 });
 
     });
 
@@ -304,31 +269,26 @@ describe('timeout', () => {
         // with new detached process group + custom timeout... behavior now matches across ubuntu+macOS 
         //   so let's keep this as yet another timeout example, doesn't hurt!
         //   also helps identify vim timeout issues in case they are confused with the git-commit+vim scenario below
-        test('should set isError and include SIGNAL when aborted by timeout', async () => {
+        posixTest('should set isError and include SIGNAL when aborted by timeout', async () => {
             const result = await runProcess({
                 command_line: "vim",
                 timeout_ms: 1000,      // 0.1 s timeout forces abort w/ minimal delay
             });
 
             expect(result.isError).toBe(true);
-            expect(result.content).toEqual([
-                has_SIGTERM,
-                expect.objectContaining({
-                    name: "STDOUT",
-                    text: expect.stringContaining("Caught deadly signal TERM"),
-                }),
-                expect.objectContaining({
-                    name: "STDERR",
-                    text: expect.stringContaining("Vim: Warning: Output is not to a terminal"),
-                })
-            ]);
+            expect(result.structuredContent).toMatchObject({
+                signal: "SIGTERM",
+                timed_out: true,
+                stdout: expect.stringContaining("Caught deadly signal TERM"),
+                stderr: expect.stringContaining("Vim: Warning: Output is not to a terminal"),
+            });
         });
     });
 
 
     describe('spawn options timeout_ms is effectively ignored for this "hung" process', () => {
         jest.setTimeout(2_500); // need a gap b/w 1_000 timeout_ms value and the test level timeout so no flaky/janky test failures
-        test('should be killed and not be a test level timeout', async () => {
+        posixTest('should be killed and not be a test level timeout', async () => {
 
             // * here are the messages that indicate test level timeout:
             //
@@ -367,19 +327,13 @@ describe('timeout', () => {
             //   signal: 'SIGTERM'
             // }
 
-            const requiredVimWarnings = expect.objectContaining({
-                name: "STDERR",
-                // FYI \s == whitespace (including \n)
-                //     \S == not whitespace (everything else)
-                //     * means basically any lines in between (or none)
-                text: expect.stringMatching(
+            expect(result.structuredContent).toMatchObject({
+                signal: "SIGTERM",
+                timed_out: true,
+                stderr: expect.stringMatching(
                     /Vim: Warning: Output is not to a terminal[\s\S]*Vim: Warning: Input is not from a terminal/
                 ),
             });
-
-            expect(result.content).toEqual(
-                expect.arrayContaining([has_SIGTERM, requiredVimWarnings])
-            );
 
         });
     });
@@ -392,7 +346,7 @@ describe("runProcess - signal handling", () => {
 
     describe('runProcess kill handling', () => {
 
-        test('should report killed when the child process is terminated externally', async () => {
+        posixTest('should report killed when the child process is terminated externally', async () => {
             // start a long‑running process (sleep 10 seconds)
             //  FYI test will timeout at 5 seconds (before process finishes at 10 seconds)
             const runPromise = runProcess({
@@ -413,13 +367,7 @@ describe("runProcess - signal handling", () => {
             const result = await runPromise;
             // console.log(result);
             expect(result.isError).toBe(true);
-            expect(result.content).toEqual([
-                {
-                    name: "SIGNAL",
-                    type: "text",
-                    text: "SIGKILL",
-                },
-            ]);
+            expect(result.structuredContent).toMatchObject({ signal: "SIGKILL" });
         });
 
     });

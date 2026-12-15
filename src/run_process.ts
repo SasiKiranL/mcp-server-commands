@@ -1,7 +1,7 @@
 // TODO cleanup exec usages once spawn is ready
 import { spawn, SpawnOptions } from "child_process";
-import { ObjectEncodingOptions } from "fs";
 import { performance } from "perf_hooks";
+import { StringDecoder } from "string_decoder";
 import { is_verbose, verbose_log } from "./logging.js";
 import { resultFor } from "./messages.js";
 import { errorResult } from "./messages.js";
@@ -15,8 +15,11 @@ export type SpawnResult = {
     stdout: string;
     stderr: string;
 
-    code?: number;
+    code?: number | string;
     signal?: NodeJS.Signals | undefined;
+    timedOut?: boolean;
+    stdoutTruncated?: boolean;
+    stderrTruncated?: boolean;
 };
 
 export type SpawnFailure = SpawnResult & {
@@ -26,6 +29,18 @@ export type SpawnFailure = SpawnResult & {
 };
 
 export type SpawnPromise = Promise<CallToolResult> & { pid?: number };
+
+function killWindowsProcessTree(pid: number, onFailure: () => void): void {
+    const killer = spawn(
+        "taskkill.exe",
+        ["/PID", String(pid), "/T", "/F"],
+        { stdio: "ignore", windowsHide: true, shell: false },
+    );
+    killer.once("error", onFailure);
+    killer.once("close", (code) => {
+        if (code !== 0) onFailure();
+    });
+}
 
 /**
  * Raw arguments passed to {@link runProcess}. Historically this was a loose
@@ -48,39 +63,66 @@ export class RunProcessArgsHelper {
     /** Working directory – string if supplied, otherwise undefined */
     get cwd(): string | undefined {
         const v = this.raw.cwd;
-        return v == null ? undefined : String(v);
+        return typeof v === "string" ? v : undefined;
     }
 
     /** Text to write to STDIN – string if supplied, otherwise undefined */
     get stdin_text(): string | undefined {
         const v = this.raw.stdin_text;
-        return v == null ? undefined : String(v);
+        return typeof v === "string" ? v : undefined;
     }
 
     /** Shell command line – string if supplied, otherwise undefined */
     get commandLine(): string | undefined {
         const v = this.raw.command_line;
-        return v == null ? undefined : String(v);
+        return typeof v === "string" ? v : undefined;
     }
 
     /** Executable argv – array of strings if supplied, otherwise undefined */
     get argv(): string[] | undefined {
         const v = this.raw.argv;
-        if (!Array.isArray(v)) return undefined;
-        return v.map((item) => String(item));
+        if (!Array.isArray(v) || !v.every((item) => typeof item === "string")) return undefined;
+        return v as string[];
     }
 
-    /** Timeout in milliseconds – number if supplied, otherwise undefined */
-    /** Timeout in milliseconds – always a number (default 30_000) */
+    /** Timeout in milliseconds – defaults to 30_000 */
     get timeoutMs(): number {
         const v = this.raw.timeout_ms;
-        const n = Number(v);
-        return Number.isNaN(n) ? 30_000 : n;
+        return v === undefined ? 30_000 : v as number;
+    }
+
+    get validationError(): string | undefined {
+        const allowedKeys = new Set(["command_line", "argv", "cwd", "stdin_text", "timeout_ms"]);
+        const unknownKey = Object.keys(this.raw).find((key) => !allowedKeys.has(key));
+        if (unknownKey) return `Unknown argument '${unknownKey}'.`;
+
+        const hasCommandLine = Object.prototype.hasOwnProperty.call(this.raw, "command_line");
+        const hasArgv = Object.prototype.hasOwnProperty.call(this.raw, "argv");
+        if (hasCommandLine && hasArgv) return "Cannot pass both 'command_line' and 'argv'. Use one or the other.";
+        if (hasCommandLine && typeof this.raw.command_line !== "string") return "'command_line' must be a string.";
+        if (hasCommandLine && (this.raw.command_line as string).length === 0) return "'command_line' must not be empty.";
+        if (hasArgv && !Array.isArray(this.raw.argv)) return "'argv' must be an array of strings.";
+        if (hasArgv && !(this.raw.argv as unknown[]).every((item) => typeof item === "string")) {
+            return "Every item in 'argv' must be a string.";
+        }
+        if (hasArgv && (this.raw.argv as unknown[]).length === 0) return "'argv' must contain an executable at index 0.";
+        if (hasArgv && (this.raw.argv as string[])[0].length === 0) return "'argv[0]' must name an executable.";
+        if (!hasCommandLine && !hasArgv) return "Provide exactly one of 'command_line' or 'argv'.";
+        if (this.raw.cwd !== undefined && typeof this.raw.cwd !== "string") return "'cwd' must be a string.";
+        if (typeof this.raw.cwd === "string" && this.raw.cwd.length === 0) return "'cwd' must not be empty.";
+        if (this.raw.stdin_text !== undefined && typeof this.raw.stdin_text !== "string") return "'stdin_text' must be a string.";
+        if (this.raw.timeout_ms !== undefined && (
+            typeof this.raw.timeout_ms !== "number" ||
+            !Number.isInteger(this.raw.timeout_ms) ||
+            this.raw.timeout_ms < 1 ||
+            this.raw.timeout_ms > 2_147_483_647
+        )) return "'timeout_ms' must be an integer between 1 and 2147483647.";
+        return undefined;
     }
 
     /** True if a shell command line is provided */
     get isShellMode(): boolean {
-        return Boolean(this.commandLine);
+        return this.commandLine !== undefined;
     }
 
     /** True if an argv array with at least one element is provided */
@@ -95,16 +137,12 @@ export function runProcess(
     const startTime = performance.now();
 
     const args = new RunProcessArgsHelper(runProcessArgs);
-    if (args.isShellMode && args.isExecutableMode) {
-        return Promise.resolve(errorResult("Cannot pass both 'command_line' and 'argv'. Use one or the other."));
-    }
-    if (!args.isShellMode && !args.isExecutableMode) {
-        return Promise.resolve(errorResult("Either 'command_line' (string) or 'argv' (array) is required."));
-    }
+    const validationError = args.validationError;
+    if (validationError) return Promise.resolve(errorResult(validationError));
 
-    const options: ObjectEncodingOptions & SpawnOptions = {
+    const options: SpawnOptions = {
         // spawn options: https://nodejs.org/api/child_process.html#child_processspawncommand-args-options
-        encoding: "utf8"
+        windowsHide: true,
     };
     if (args.cwd) {
         options.cwd = args.cwd;
@@ -113,11 +151,11 @@ export function runProcess(
     let spawnCommand = "";
     let spawnArgs: string[] = [];
     if (args.isShellMode) {
-        (options as any).shell = true;
-        spawnCommand = String(args.commandLine);
+        options.shell = true;
+        spawnCommand = args.commandLine as string;
         spawnArgs = [];
     } else {
-        (options as any).shell = false;
+        options.shell = false;
         const argv = args.argv as string[];
         spawnCommand = argv[0];
         spawnArgs = argv.slice(1);
@@ -131,8 +169,8 @@ export function runProcess(
     };
 
     let child_pid;
-    const promise: SpawnPromise = new Promise<CallToolResult>((resolve, reject) => {
-        if (!args.stdin_text) {
+    const promise: SpawnPromise = new Promise<CallToolResult>((resolve) => {
+        if (args.stdin_text === undefined) {
             // PRN windowsHide on Windows, signal, killSignal
             // FYI spawn_options.stdio => default is perfect ['pipe', 'pipe', 'pipe'] 
             //     order: [STDIN, STDOUT, STDERR]
@@ -143,46 +181,65 @@ export function runProcess(
         }
 
         // remove timeout on spawn options (if set) so the built‑in spawn timeout does not interfere
-        delete (options as any).timeout;
-
         // Detached process groups let us kill the whole tree on POSIX. On
         // Windows, detaching cmd.exe can disconnect output from grandchildren
         // started by the shell (for example `whoami`), so keep it attached.
         options.detached = process.platform !== "win32";
 
         let settled = false;
-        const settle = (result: SpawnResult, isError: boolean) => {
+        let timedOut = false;
+        const settle = (result: SpawnResult) => {
             if (settled) return;
             settled = true;
             if (timer) clearTimeout(timer);
-            if (isError) {
-                resolve(resultFor(result));
-            } else {
-                resolve(resultFor(result));
-            }
+            resolve(resultFor(result));
         };
 
         const child = spawn(spawnCommand, spawnArgs, options);
         logWithElapsedTime(`START SPAWN child.pid: ${child.pid}`);
         child_pid = child.pid;
 
+        const stdoutDecoder = new StringDecoder("utf8");
+        const stderrDecoder = new StringDecoder("utf8");
         let stdout = "";
         let stderr = "";
+        let stdoutBytes = 0;
+        let stderrBytes = 0;
+        let stdoutTruncated = false;
+        let stderrTruncated = false;
+        let outputFinished = false;
+        const maxOutputBytes = 1_048_576;
+        const finishOutput = () => {
+            if (outputFinished) return;
+            outputFinished = true;
+            const stdoutTail = stdoutDecoder.end();
+            const stderrTail = stderrDecoder.end();
+            if (!stdoutTruncated) stdout += stdoutTail;
+            if (!stderrTruncated) stderr += stderrTail;
+        };
 
-        if (child.stdin && args.stdin_text) {
+        if (child.stdin && args.stdin_text !== undefined) {
             child.stdin.write(args.stdin_text);
             child.stdin.end();
         }
 
         if (child.stdout) {
-            child.stdout.on("data", (chunk: Buffer | string) => {
-                stdout += chunk.toString();
+            child.stdout.on("data", (chunk: Buffer) => {
+                const remaining = Math.max(0, maxOutputBytes - stdoutBytes);
+                const kept = chunk.subarray(0, remaining);
+                stdout += stdoutDecoder.write(kept);
+                stdoutBytes += chunk.length;
+                if (chunk.length > remaining) stdoutTruncated = true;
             });
         }
 
         if (child.stderr) {
-            child.stderr.on("data", (chunk: Buffer | string) => {
-                stderr += chunk.toString();
+            child.stderr.on("data", (chunk: Buffer) => {
+                const remaining = Math.max(0, maxOutputBytes - stderrBytes);
+                const kept = chunk.subarray(0, remaining);
+                stderr += stderrDecoder.write(kept);
+                stderrBytes += chunk.length;
+                if (chunk.length > remaining) stderrTruncated = true;
             });
         }
 
@@ -203,25 +260,25 @@ export function runProcess(
         let timer: NodeJS.Timeout | null = null;
 
         timer = setTimeout(() => {
+            timedOut = true;
             if (process.platform !== "win32") {
                 if (child.pid) { try { process.kill(-child.pid, "SIGTERM"); } catch (_) {} }
-            } else {
-                child.kill("SIGTERM");
-            }
-            const killTimeout = setTimeout(() => {
-                if (process.platform !== "win32") {
+                const killTimeout = setTimeout(() => {
                     if (child.pid) { try { process.kill(-child.pid, "SIGKILL"); } catch (_) {} }
+                }, 2000);
+                child.once("close", () => clearTimeout(killTimeout));
+            } else {
+                if (child.pid) {
+                    killWindowsProcessTree(child.pid, () => child.kill("SIGTERM"));
                 } else {
-                    child.kill("SIGKILL");
+                    child.kill("SIGTERM");
                 }
-            }, 2000);
-            const clearKill = () => clearTimeout(killTimeout);
-            child.once("exit", clearKill);
-            child.once("close", clearKill);
+            }
         }, args.timeoutMs);
 
         child.on("error", (err: Error) => {
             logWithElapsedTime("ERROR");
+            finishOutput();
             // ChildProcess 'error' docs: https://nodejs.org/api/child_process.html#event-error
             // error running process
             // IIUC not just b/c of command failed w/ non-zero exit code
@@ -234,14 +291,18 @@ export function runProcess(
                 signal: (err as any).signal, // set if process was terminated by signal, else null
                 //
                 message: err.message,
+                timedOut,
+                stdoutTruncated,
+                stderrTruncated,
                 // ? killed: (err as any).killed
             };
             logWithElapsedTime("ERROR_RESULT", result);
-            settle(result, true);
+            settle(result);
         });
 
         child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
             logWithElapsedTime("CLOSE");
+            finishOutput();
             // ChildProcess 'close' docs: https://nodejs.org/api/child_process.html#event-close
             //   'close' is after child process ends AND stdio streams are closed
             //   - after 'exit' or 'error'
@@ -253,12 +314,15 @@ export function runProcess(
                 stdout,
                 stderr,
                 //
-                code: code ?? undefined,
-                signal: signal ?? undefined,
+                code: timedOut ? undefined : (code ?? undefined),
+                signal: timedOut ? "SIGTERM" : (signal ?? undefined),
+                timedOut,
+                stdoutTruncated,
+                stderrTruncated,
                 //
             };
             logWithElapsedTime("CLOSE_RESULT", result);
-            settle(result, false);
+            settle(result);
         });
     });
     // FYI later (when needed) I can map this onto the promise that comes back from runProcess too (and tie into that unit test I have that needs pid to terminate it)
