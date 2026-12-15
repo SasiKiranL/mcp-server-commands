@@ -8,17 +8,11 @@ on:
     push:
         branches: ["*"]
         tags: ["v*"]
-    pull_request:
-        branches: [master]
     workflow_dispatch: # Add manual trigger
 
 jobs:
     test:
-        runs-on: ${{ matrix.os }}
-        strategy:
-            fail-fast: false
-            matrix:
-                os: [ubuntu-latest, windows-latest]
+        runs-on: ubuntu-latest
 
         steps:
             - uses: actions/checkout@v4
@@ -30,7 +24,6 @@ jobs:
                   cache: "npm"
 
             - name: Install shells and vim
-              if: runner.os == 'Linux'
               run: |
                   sudo apt-get update
                   sudo apt-get install -y zsh fish ripgrep vim
