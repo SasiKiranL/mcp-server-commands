@@ -12,7 +12,7 @@
     ],
     "scripts": {
         "clean": "node -e \"require('fs').rmSync('build', { recursive: true, force: true })\"",
-        "build": "tsc && node -e \"require('fs').chmodSync('build/index.js', '755')\"",
+        "build": "npm run clean && tsc && node -e \"require('fs').chmodSync('build/index.js', '755')\"",
         "prepare": "npm run build",
         "watch": "npm run build && tsc --watch",
         "inspector": "npx @modelcontextprotocol/inspector build/index.js",

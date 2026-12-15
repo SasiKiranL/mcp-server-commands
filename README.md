@@ -133,13 +133,7 @@ uvx mcpo --port 3010 --api-key "supersecret" -- npx mcp-server-commands
 
 ### Logging
 
-Claude Desktop app writes logs to `~/Library/Logs/Claude/mcp-server-mcp-server-commands.log`
-
-By default, only important messages are logged (i.e. errors).
-If you want to see more messages, add `--verbose` to the `args` when configuring the server.
-
-By the way, logs are written to `STDERR` because that is what Claude Desktop routes to the log files.
-In the future, I expect well formatted log messages to be written over the `STDIO` transport to the MCP client (note: not Claude Desktop app).
+The server does not write its own log file by default. Add `--verbose` to the server `args` to log tool requests and responses to `~/.local/share/mcp-server-commands/commands.log` (resolved from the operating system's home directory). These logs can contain command text and output. To choose another file, pass `--logFile=/path/to/commands.log` as an argument. Log write failures are reported on stderr and do not block tool calls.
 
 ### Debugging
 

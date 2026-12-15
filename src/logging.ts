@@ -1,5 +1,6 @@
-import fs from 'fs';
-import path from 'path';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 export let is_verbose = false;
 if (process.argv.includes("--verbose")) {
@@ -10,10 +11,18 @@ if (isJest) {
     // is_verbose = true; // comment out to disable verbose logging in JEST test runner
 }
 
-// CLI option to override log file location: e.g. --logFile=/tmp/mcp.log
-const cliLogFile = process.argv
-    .find((arg) => arg.startsWith("--logFile="))
-    ?.split("=")[1];
+const logFilePrefix = "--logFile=";
+
+export function getLogPaths(argv = process.argv, homeDir = os.homedir()) {
+    // Keep the full path after the option prefix; a valid path may itself contain '='.
+    const cliLogFile = argv.find((arg) => arg.startsWith(logFilePrefix))?.slice(logFilePrefix.length);
+    if (cliLogFile) {
+        return { targetLogFile: cliLogFile, targetDir: path.dirname(cliLogFile) };
+    }
+
+    const targetDir = path.join(homeDir, ".local", "share", "mcp-server-commands");
+    return { targetLogFile: path.join(targetDir, "commands.log"), targetDir };
+}
 
 if (is_verbose) {
     always_log("INFO: verbose logging enabled");
@@ -55,12 +64,13 @@ export function always_log(message: string, data?: any) {
     // * all transports => server side log file
     const timestamp = new Date().toISOString();
     const logMessage = `[${timestamp}] ${message}${data ? ": " + JSON.stringify(data) : ""}`;
-    const defaultShareDir = process.env.HOME + "/.local/share/mcp-server-commands/";
-    const defaultLogFile = defaultShareDir + "/commands.log";
-    const targetLogFile = cliLogFile ?? defaultLogFile;
-    const targetDir = cliLogFile ? path.dirname(cliLogFile) : defaultShareDir;
-    fs.mkdirSync(targetDir, { recursive: true });
-    fs.appendFileSync(targetLogFile, logMessage + "\n");
-    // TODO any hail mary if this logging fails? just use console.error then?
-    //   else still can get seemingly hung tool calls
+    const { targetLogFile, targetDir } = getLogPaths();
+    try {
+        fs.mkdirSync(targetDir, { recursive: true });
+        fs.appendFileSync(targetLogFile, logMessage + "\n");
+    } catch (error) {
+        // Logging must not prevent a command from running or a tool response from
+        // reaching the MCP client. Keep the diagnostic on the transport's stderr.
+        console.error("Unable to write mcp-server-commands log:", error);
+    }
 }
