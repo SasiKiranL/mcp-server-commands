@@ -3,60 +3,154 @@ import {
     CallToolRequestSchema,
     CallToolResult,
     ListToolsRequestSchema,
-    ListToolsResult
+    ListToolsResult,
 } from "@modelcontextprotocol/sdk/types.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { verbose_log } from "./logging.js";
 import { runProcess } from "./run_process.js";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+
+const commonProperties = {
+    cwd: {
+        type: "string",
+        minLength: 1,
+        description: "Optional working directory; defaults to the MCP server process's current directory.",
+    },
+    stdin_text: {
+        type: "string",
+        description: "Optional text to write to stdin; stdin is closed after the text is sent.",
+    },
+    timeout_ms: {
+        type: "integer",
+        minimum: 1,
+        maximum: 2_147_483_647,
+        description: "Optional timeout in milliseconds (default: 30000).",
+    },
+};
+
+const commandTool = {
+    name: "run_shell_command",
+    title: "Run Shell Command",
+    description:
+        `Run a command line through the default shell on this ${os.platform()} machine. ` +
+        "Use this for shell syntax such as pipes, redirects, variables, and command chaining. " +
+        "It normally uses cmd.exe on Windows and /bin/sh on Unix-like systems. " +
+        "Captured output is decoded as UTF-8; Windows commands using legacy code pages may need their own UTF-8 mode for non-ASCII text. " +
+        "For a specific program with literal arguments, use run_executable. " +
+        "Each output stream is capped at 1 MiB; the structured result reports truncation.",
+    annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+    },
+    inputSchema: {
+        type: "object" as const,
+        properties: {
+            command_line: {
+                type: "string",
+                minLength: 1,
+                description: "One command line interpreted by the default shell.",
+            },
+            ...commonProperties,
+        },
+        required: ["command_line"],
+        additionalProperties: false,
+    },
+    outputSchema: {
+        type: "object" as const,
+        properties: {
+            exit_code: { type: ["integer", "string", "null"] },
+            signal: { type: ["string", "null"] },
+            stdout: { type: "string" },
+            stderr: { type: "string" },
+            error: { type: ["string", "null"] },
+            timed_out: { type: "boolean" },
+            stdout_truncated: { type: "boolean" },
+            stderr_truncated: { type: "boolean" },
+        },
+        required: ["exit_code", "signal", "stdout", "stderr", "error", "timed_out", "stdout_truncated", "stderr_truncated"],
+        additionalProperties: false,
+    },
+};
+
+const executableTool = {
+    name: "run_executable",
+    title: "Run Executable",
+    description:
+        `Run a program directly on this ${os.platform()} machine without a shell. ` +
+        "Set argv[0] to the executable and each remaining item to one literal argument; " +
+        "pipes, redirects, and other shell syntax are not interpreted. " +
+        "Use this to select a shell explicitly, for example [\"pwsh\", \"-NoProfile\", \"-Command\", \"Get-Location\"]. " +
+        "Each output stream is capped at 1 MiB; the structured result reports truncation.",
+    annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+    },
+    inputSchema: {
+        type: "object" as const,
+        properties: {
+            argv: {
+                type: "array",
+                minItems: 1,
+                items: { type: "string" },
+                description: "Executable and literal arguments, e.g. [\"git\", \"status\", \"--short\"].",
+            },
+            ...commonProperties,
+        },
+        required: ["argv"],
+        additionalProperties: false,
+    },
+    outputSchema: {
+        type: "object" as const,
+        properties: {
+            exit_code: { type: ["integer", "string", "null"] },
+            signal: { type: ["string", "null"] },
+            stdout: { type: "string" },
+            stderr: { type: "string" },
+            error: { type: ["string", "null"] },
+            timed_out: { type: "boolean" },
+            stdout_truncated: { type: "boolean" },
+            stderr_truncated: { type: "boolean" },
+        },
+        required: ["exit_code", "signal", "stdout", "stderr", "error", "timed_out", "stdout_truncated", "stderr_truncated"],
+        additionalProperties: false,
+    },
+};
+
+function wrongModeError(
+    args: Record<string, unknown>,
+    expectedKey: "command_line" | "argv",
+): CallToolResult | undefined {
+    const unexpectedKey = expectedKey === "command_line" ? "argv" : "command_line";
+    if (Object.prototype.hasOwnProperty.call(args, unexpectedKey)) {
+        const expectedTool = unexpectedKey === "command_line" ? "run_shell_command" : "run_executable";
+        return {
+            isError: true,
+            content: [{
+                type: "text",
+                text: `This tool does not accept '${unexpectedKey}'. Use ${expectedTool} with '${unexpectedKey}'.`,
+            }],
+        };
+    }
+    return undefined;
+}
+
+async function executeTool(
+    name: string,
+    args: Record<string, unknown>,
+): Promise<CallToolResult> {
+    const result = await runProcess(args);
+    verbose_log("INFO: ToolResponse", { name, result });
+    return result;
+}
 
 export function registerTools(server: Server) {
     server.setRequestHandler(ListToolsRequestSchema, async (): Promise<ListToolsResult> => {
         verbose_log("INFO: ListTools");
         return {
-            // https://modelcontextprotocol.io/specification/2025-06-18/server/tools#tool // tool definition
-            // https://modelcontextprotocol.io/docs/learn/architecture#understanding-the-tool-execution-request // tool request/response
-            // typescript SDK docs:
-            //   servers: https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/server.md
-            //   TODO upgrade to newer version AND check if STDIO delimiter style has changed to include content-length "header" before responses? 
-            //     OR is there an opt-in for this style vs what I get with my simple nvim uv.spawn nvim client... where \n terminates/delimits each message
-            tools: [
-                {
-                    // TODO RUN_PROCESS MIGRATION! provide examples in system message, that way it is very clear how to use these!
-                    name: "run_process",
-                    description: "Run a process on this " + os.platform() + " machine",
-                    inputSchema: {
-                        type: "object",
-                        properties: {
-                            // ListToolsResult => Tool type (in protocol) => https://modelcontextprotocol.io/specification/2025-06-18/schema#tool
-                            command_line: {
-                                type: "string",
-                                description: "Shell mode: a shell command line executed via the system's default shell. Supports pipes, redirects, globbing. Cannot be combined with 'argv'."
-                            },
-                            argv: {
-                                minItems: 1, // * made up too
-                                type: "array",
-                                items: { type: "string" },
-                                description: "Executable mode: directly spawn a process. argv[0] is the executable, followed by arguments passed verbatim (no shell interpretation). Cannot be combined with 'command_line'."
-                            },
-                            cwd: {
-                                // or "workdir" like before? => eval model behavior w/ each name?
-                                type: "string",
-                                description: "Optional to set working directory",
-                            },
-                            stdin_text: {
-                                type: "string",
-                                description: "Optional text written to STDIN (written fully, then closed). Useful for heredoc-style input or file contents."
-                            },
-                            timeout_ms: {
-                                type: "number",
-                                description: "Optional timeout in milliseconds, defaults to 30,000ms",
-                            }
-                        },
-                        // FYI no required arg top level and I am not gonna fret about specifiying one or the other, the tool definition is fine with that distinction in the descriptions, plus it is intuitive.
-                        //  and back when I had mode=shell/executable required, models would still forget to add it so why bother with a huge complexity in tool definition
-                    },
-                },
-            ],
+            tools: [commandTool, executableTool],
         };
     });
 
@@ -64,19 +158,25 @@ export function registerTools(server: Server) {
         CallToolRequestSchema,
         async (request): Promise<CallToolResult> => {
             verbose_log("INFO: ToolRequest", request);
+            const args = request.params.arguments ?? {};
             switch (request.params.name) {
-                case "run_process": {
-                    if (!request.params.arguments) {
-                        throw new Error("Missing arguments for run_process");
-                    }
-                    const result = await runProcess(request.params.arguments);
-                    // FYI logging this response is INVALUABLE! found a problem with my neovim MCP STDIO client!
-                    verbose_log("INFO: ToolResponse", result);
-                    return result;
+                case "run_shell_command": {
+                    const error = wrongModeError(args, "command_line");
+                    if (error) return error;
+                    return executeTool(request.params.name, args);
                 }
+                case "run_executable": {
+                    const error = wrongModeError(args, "argv");
+                    if (error) return error;
+                    return executeTool(request.params.name, args);
+                }
+                // Keep accepting the old combined tool for clients that cached
+                // or persisted its definition. It is intentionally not listed.
+                case "run_process":
+                    return executeTool(request.params.name, args);
                 default:
-                    throw new Error("Unknown tool");
+                    throw new Error(`Unknown tool: ${request.params.name}`);
             }
-        }
+        },
     );
 }

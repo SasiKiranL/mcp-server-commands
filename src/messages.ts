@@ -1,91 +1,41 @@
+import { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { SpawnFailure, SpawnResult } from "./run_process.js";
-import { CallToolResult, TextContent } from "@modelcontextprotocol/sdk/types.js";
 
-export function resultFor(spawn_result: SpawnResult): CallToolResult {
-    const result_obj: CallToolResult = {
-        content: messagesFor(spawn_result),
+export function resultFor(spawnResult: SpawnFailure | SpawnResult): CallToolResult {
+    const result = {
+        exit_code: spawnResult.code ?? null,
+        signal: spawnResult.signal ?? null,
+        stdout: spawnResult.stdout,
+        stderr: spawnResult.stderr,
+        error: "message" in spawnResult ? (spawnResult.message ?? null) : null,
+        timed_out: spawnResult.timedOut ?? false,
+        stdout_truncated: spawnResult.stdoutTruncated ?? false,
+        stderr_truncated: spawnResult.stderrTruncated ?? false,
+    };
+
+    const lines: string[] = [];
+    lines.push(`Exit code: ${result.exit_code === null ? "unavailable" : result.exit_code}`);
+    if (result.signal) lines.push(`Signal: ${result.signal}`);
+    if (result.timed_out) lines.push("The command was stopped after its timeout.");
+    if (result.error) lines.push(`Error: ${result.error}`);
+    lines.push(`STDOUT:\n${result.stdout}`);
+    lines.push(`STDERR:\n${result.stderr}`);
+    if (result.stdout_truncated) lines.push("STDOUT was truncated at the 1 MiB output limit.");
+    if (result.stderr_truncated) lines.push("STDERR was truncated at the 1 MiB output limit.");
+
+    const response: CallToolResult = {
+        content: [{ type: "text", text: lines.join("\n\n") }],
+        structuredContent: result,
+    };
+    if (result.timed_out || result.signal !== null || result.error !== null || result.exit_code !== 0) {
+        response.isError = true;
     }
-    if (spawn_result.code !== 0) {
-        result_obj.isError = true;
-    }
-    return result_obj
-}
-
-export function messagesFor(result: SpawnFailure | SpawnResult): TextContent[] {
-    const messages: TextContent[] = [];
-
-    if (result.code !== undefined) {
-        // FYI include EXIT_CODE always, to make EXPLICIT when it is NOT a FAILURE!
-        //   will double underscore when a comman fails vs not stating if it was a failure
-        //   some commands give no other indication of success!
-        messages.push({
-            name: "EXIT_CODE",
-            type: "text",
-            text: String(result.code),
-        });
-    }
-
-    // // PRN map COMMAND for failures so model can adjust what it passes vs what actually ran?
-    // if ("cmd" in result && result.cmd) {
-    //     messages.push({
-    //         name: "COMMAND",
-    //         type: "text",
-    //         text: result.cmd,
-    //     });
-    // }
-
-    if ("message" in result && result.message) {
-        // at least need error.message from spawn errors
-        messages.push({
-            name: "MESSAGE",
-            type: "text",
-            text: result.message,
-        });
-    }
-
-    if (result.signal) {
-        messages.push({
-            name: "SIGNAL",
-            type: "text",
-            text: result.signal,
-        });
-    }
-
-    // // when is this set? what conditions? I tried `kill -9` and didn't trigger "error" event
-    // if ("killed" in result && result.killed) {
-    //     // killed == true is the only time to include this
-    //     messages.push({
-    //         name: "KILLED",
-    //         type: "text",
-    //         text: "Process was killed",
-    //     });
-    // }
-
-    if (result.stdout) {
-        messages.push({
-            name: "STDOUT",
-            type: "text",
-            text: result.stdout,
-        });
-    }
-    if (result.stderr) {
-        messages.push({
-            name: "STDERR",
-            type: "text",
-            text: result.stderr,
-        });
-    }
-    return messages;
+    return response;
 }
 
 export function errorResult(message: string): CallToolResult {
     return {
         isError: true,
-        content: [{
-            name: "ERROR",
-            type: "text",
-            text: message,
-        }],
+        content: [{ type: "text", text: `Error: ${message}` }],
     };
 }
-

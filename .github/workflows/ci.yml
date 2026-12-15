@@ -8,8 +8,6 @@ on:
     push:
         branches: ["*"]
         tags: ["v*"]
-    # pull_request:
-    #   branches: [ master ] # careful what access these builds get, i.e. to secrets (put sensitive stuff into environments for restricted access?)
     workflow_dispatch: # Add manual trigger
 
 jobs:
@@ -19,13 +17,13 @@ jobs:
         steps:
             - uses: actions/checkout@v4
 
-            - name: Use Node.js 20.x
+            - name: Use Node.js 22.x
               uses: actions/setup-node@v4
               with:
                   node-version: 22 
                   cache: "npm"
 
-            - name: install shells and vim
+            - name: Install shells and vim
               run: |
                   sudo apt-get update
                   sudo apt-get install -y zsh fish ripgrep vim
