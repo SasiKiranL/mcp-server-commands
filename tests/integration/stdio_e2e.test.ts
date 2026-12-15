@@ -71,6 +71,22 @@ describe("built server stdio end-to-end", () => {
         expect(result.structuredContent?.stdout.trim()).toBe(expected);
     });
 
+    test("covers platform identity and home environment through the shell", async () => {
+        const identity = await call("run_shell_command", {
+            command_line: process.platform === "win32" ? "hostname" : "uname",
+        });
+        expect(identity.structuredContent?.exit_code).toBe(0);
+        expect(identity.structuredContent?.stdout.trim()).toMatch(/\S/);
+
+        const home = await call("run_shell_command", {
+            command_line: process.platform === "win32" ? "echo %USERPROFILE%" : "echo $HOME",
+        });
+        expect(home.structuredContent?.exit_code).toBe(0);
+        expect(home.structuredContent?.stdout.trim()).toBe(
+            process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME,
+        );
+    });
+
     test("captures external output through nested commands, redirects, and pipelines", async () => {
         if (process.platform !== "win32") return;
         const expected = await whoami();
@@ -125,6 +141,13 @@ describe("built server stdio end-to-end", () => {
         const ping = await call("run_shell_command", { command_line: "ping -n 1 127.0.0.1" });
         expect(ping.structuredContent?.exit_code).toBe(0);
         expect(ping.structuredContent?.stdout.toLowerCase()).toContain("reply from 127.0.0.1");
+        const invalidHost = await call("run_executable", {
+            argv: ["cmd.exe", "/c", "ping", "-n", "1", "nope.invalid"],
+            timeout_ms: 10_000,
+        });
+        expect(invalidHost.isError).toBe(true);
+        expect(invalidHost.structuredContent?.exit_code).not.toBe(0);
+        expect(`${invalidHost.structuredContent?.stdout}${invalidHost.structuredContent?.stderr}`).toMatch(/could not find host|could not find|request timed out|Ping request/i);
 
         const tasks = await call("run_shell_command", {
             command_line: 'tasklist /fi "imagename eq node.exe"',
