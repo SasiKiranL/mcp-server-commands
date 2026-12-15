@@ -8,8 +8,8 @@ on:
     push:
         branches: ["*"]
         tags: ["v*"]
-    # pull_request:
-    #   branches: [ master ] # careful what access these builds get, i.e. to secrets (put sensitive stuff into environments for restricted access?)
+    pull_request:
+        branches: [master]
     workflow_dispatch: # Add manual trigger
 
 jobs:
