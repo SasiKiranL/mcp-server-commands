@@ -26,6 +26,8 @@ const server = new Server(
             prompts: {},
             //logging: {}, // for logging messages that don't seem to work yet or I am doing them wrong
         },
+        instructions:
+            "Use run_shell_command with command_line for shell syntax (pipes, redirects, chaining). Use run_executable with argv to launch a program directly; argv[0] is the executable and later items are literal arguments. Commands run with this server user's permissions.",
     }
 );
 registerTools(server);
