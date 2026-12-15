@@ -7,11 +7,17 @@ The `runProcess` tool runs processes on the host machine. There are two mutually
 
 You cannot pass both. The tool infers whether to use a shell from which parameter you provide.
 
+To choose a shell explicitly, use executable mode and pass the shell and its
+arguments. For example, PowerShell can be invoked with `argv: ["pwsh",
+"-NoProfile", "-Command", "Get-Location"]`; use `powershell` instead of
+`pwsh` when that is the executable installed on your system.
+
 If you want your model to use specific shell(s) on a system, I would list them in your system prompt. Or, maybe in your tool instructions, though models tend to pay better attention to examples in a system prompt.
 
 Let me know if you encounter problems!
 
 ## Tools
+[![Trust Score](https://archestra.ai/mcp-catalog/api/badge/quality/g0t4/mcp-server-commands)](https://archestra.ai/mcp-catalog/g0t4__mcp-server-commands)
 
 Tools are for LLMs to request. Claude Sonnet 3.5 intelligently uses `run_process`. And, initial testing shows promising results with [Groq Desktop with MCP](https://github.com/groq/groq-desktop-beta) and `llama4` models.
 
@@ -91,11 +97,20 @@ Make sure to run `npm run build`
   "mcpServers": {
     "mcp-server-commands": {
       // works b/c of shebang in index.js
-      "command": "/path/to/mcp-server-commands/build/index.js"
+      "command": "node",
+      "args": [
+        "/path/to/mcp-server-commands/build/index.js",
+        "--verbose"
+      ],
+      "env": {
+        "NODE_PATH": "/path/to/mcp-server-commands/node_modules"
+      }
     }
   }
 }
 ```
+
+Replace `/path/to/mcp-server-commands` with the actual path to your checkout.
 
 ## Local Models
 
