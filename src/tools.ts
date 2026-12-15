@@ -79,7 +79,8 @@ const executableTool = {
         `Run a program directly on this ${os.platform()} machine without a shell. ` +
         "Set argv[0] to the executable and each remaining item to one literal argument; " +
         "pipes, redirects, and other shell syntax are not interpreted. " +
-        "Use this to select a shell explicitly, for example [\"pwsh\", \"-NoProfile\", \"-Command\", \"Get-Location\"].",
+        "Use this to select a shell explicitly, for example [\"pwsh\", \"-NoProfile\", \"-Command\", \"Get-Location\"]. " +
+        "Each output stream is capped at 1 MiB; the structured result reports truncation.",
     annotations: {
         readOnlyHint: false,
         destructiveHint: true,
