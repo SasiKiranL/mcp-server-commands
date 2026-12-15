@@ -24,6 +24,11 @@ export function registerTools(server: Server) {
                     // TODO RUN_PROCESS MIGRATION! provide examples in system message, that way it is very clear how to use these!
                     name: "run_process",
                     description: "Run a process on this " + os.platform() + " machine",
+                    annotations: {
+                        title: "Run Process",
+                        destructiveHint: true,
+                        openWorldHint: true,
+                    },
                     inputSchema: {
                         type: "object",
                         properties: {
