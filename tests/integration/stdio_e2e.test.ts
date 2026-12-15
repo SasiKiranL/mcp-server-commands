@@ -142,6 +142,11 @@ describe("built server stdio end-to-end", () => {
         });
         expect(exit.structuredContent?.exit_code).toBe(5);
         expect(exit.isError).toBe(true);
+        const stderr = await call("run_executable", {
+            argv: ["powershell.exe", "-NoProfile", "-Command", "Write-Error boom; exit 3"],
+        });
+        expect(stderr.structuredContent?.exit_code).toBe(3);
+        expect(stderr.structuredContent?.stderr.toLowerCase()).toContain("boom");
     });
 
     test("keeps argv arguments literal, including spaces and shell metacharacters", async () => {
@@ -275,6 +280,21 @@ describe("built server stdio end-to-end", () => {
         const result = await call("run_executable", { argv: [] });
         expect(result.isError).toBe(true);
         expect(result.content?.[0]).toBeDefined();
+        const emptyShell = await call("run_shell_command", { command_line: "" });
+        expect(emptyShell.isError).toBe(true);
+        const mixed = await call("run_shell_command", { command_line: "echo x", argv: ["whoami"] });
+        expect(mixed.isError).toBe(true);
+        const missing = await call("run_shell_command", {});
+        expect(missing.isError).toBe(true);
+    });
+
+    test("keeps Unicode command output as text without crashing", async () => {
+        const result = await call("run_shell_command", {
+            command_line: process.platform === "win32" ? "echo தமிழ் héllo" : "printf 'தமிழ் héllo\\n'",
+        });
+        expect(result.structuredContent?.exit_code).toBe(0);
+        expect(typeof result.structuredContent?.stdout).toBe("string");
+        expect(result.structuredContent?.stdout.length).toBeGreaterThan(0);
     });
 
     test("does not depend on a fixed Windows hostname or username", async () => {
